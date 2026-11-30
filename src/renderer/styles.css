@@ -2034,6 +2034,33 @@ kbd {
   }
 }
 
+/* Touch devices: the web client (ADR-007) runs on phones and tablets. Keep
+ * tap targets near 44px, stop Safari zooming into focused fields (it does so
+ * below 16px), and keep content clear of the notch and home indicator when
+ * launched from the home screen. */
+@media (pointer: coarse) {
+  .tree-file,
+  .tree-directory {
+    min-height: 2.75rem;
+  }
+
+  input,
+  select,
+  textarea,
+  .cm-content {
+    font-size: max(1rem, 16px);
+  }
+}
+
+@supports (padding: env(safe-area-inset-top)) {
+  .vault-shell {
+    padding-bottom: env(safe-area-inset-bottom);
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+    padding-top: env(safe-area-inset-top);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -1,7 +1,8 @@
 /**
- * Returns a canonical browser URL only for plain HTTP(S) links. Renderer code
- * must use the returned value through main-process shell.openExternal rather
- * than navigating an Electron window directly.
+ * Returns a canonical browser URL only for plain HTTP(S) links. The desktop
+ * renderer passes the returned value to main-process shell.openExternal rather
+ * than navigating an Electron window; the web client opens it in a new,
+ * opener-less browser tab.
  */
 export function validatedExternalUrl(value: string): string | undefined {
   if (
