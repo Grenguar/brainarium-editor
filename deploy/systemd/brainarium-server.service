@@ -1,0 +1,49 @@
+# brainarium-server (ADR-007) as a hardened system service.
+# Install: /etc/systemd/system/brainarium-server.service
+[Unit]
+Description=Brainarium self-hosted web client for one vault
+Documentation=https://github.com/Grenguar/brainarium-editor/blob/main/docs/SELF-HOSTING.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=brainarium
+Group=brainarium
+EnvironmentFile=/etc/brainarium/server.env
+ExecStart=/usr/bin/node /opt/brainarium/app/dist/server/main.js
+Restart=on-failure
+RestartSec=5
+StateDirectory=brainarium-server
+StateDirectoryMode=0700
+UMask=0027
+
+# The server only ever talks to the local tailscale proxy.
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+# Read-only system; the vault is the only writable place besides state.
+ProtectSystem=strict
+ReadWritePaths=/srv/brainarium/vault
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+# MemoryDenyWriteExecute is deliberately absent: V8's JIT needs it off.
+
+[Install]
+WantedBy=multi-user.target

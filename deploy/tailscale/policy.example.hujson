@@ -1,0 +1,27 @@
+// Tailnet policy fragment for a Brainarium server. Merge into your policy
+// file in the admin console; replace you@example.com with your login.
+{
+  "tagOwners": {
+    "tag:brainarium": ["autogroup:admin"],
+  },
+
+  "grants": [
+    // Your own devices may open the web client and sync with the server.
+    {
+      "src": ["you@example.com"],
+      "dst": ["tag:brainarium"],
+      "ip": ["tcp:443", "tcp:22000", "udp:22000"],
+    },
+  ],
+
+  "ssh": [
+    // Agents on your devices start the MCP over ssh. "accept" rather than
+    // "check" so a background agent is never stopped by a re-auth prompt.
+    {
+      "action": "accept",
+      "src": ["you@example.com"],
+      "dst": ["tag:brainarium"],
+      "users": ["brainarium"],
+    },
+  ],
+}
