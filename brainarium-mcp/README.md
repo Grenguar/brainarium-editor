@@ -143,6 +143,34 @@ file. A Markdown write rebuilds the vault's derived graph cache, and
 Brainarium's watcher shows that source change when it is open. `vault_graph`
 and `file_connections` remain read-only source-derived queries.
 
+## Serve several vaults over HTTP
+
+For a shared host such as the Fargate deployment in [`deploy/aws`](../deploy/aws/README.md)
+([ADR-008](../docs/adr/008-cloud-vaults-s3-fargate.md)), the same tools are
+also available over streamable HTTP. The server binds to loopback only and is
+meant to sit behind `tailscale serve`:
+
+```sh
+BRAINARIUM_VAULTS_ROOT=/data/vaults \
+  BRAINARIUM_ALLOWED_LOGINS=you@example.com \
+  BRAINARIUM_MCP_TOKENS='[{"name":"hermes","sha256":"<sha256 of the token>","scope":"rw","vaults":["notes"]}]' \
+  BRAINARIUM_PUBLIC_HOST=brainarium.your-tailnet.ts.net \
+  brainarium-mcp --http 127.0.0.1:4480
+```
+
+- Every visible child directory of `BRAINARIUM_VAULTS_ROOT` is a vault, served
+  read-write at `/mcp/<vault>` and read-only at `/mcp/ro/<vault>`.
+- A caller needs either a `Tailscale-User-Login` listed in
+  `BRAINARIUM_ALLOWED_LOGINS` (set by `tailscale serve` for your own devices),
+  which grants read-write on every vault, or `Authorization: Bearer <token>`.
+  Tagged machines such as an agent host get no identity header, so they use a
+  token. Tokens are configured only as the SHA-256 of the secret
+  (`printf %s "$TOKEN" | shasum -a 256`), with a `ro` or `rw` scope and a vault
+  list (`["*"]` for all).
+- Writes need both a read-write grant and the read-write path. Unknown callers
+  get 401; vaults outside the grant, hidden folders, and symlinks get 404.
+- Requests are stateless, so a restarted server never strands a client.
+
 ## Validation
 
 ```sh

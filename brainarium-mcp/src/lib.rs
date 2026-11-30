@@ -14,6 +14,8 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
+pub mod http_gateway;
+
 pub const SUPPORTED_EXTENSIONS: [&str; 6] = ["md", "csv", "txt", "json", "xml", "html"];
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 pub const MAX_CONFIGURED_FILE_BYTES: u64 = 64 * 1024 * 1024;
