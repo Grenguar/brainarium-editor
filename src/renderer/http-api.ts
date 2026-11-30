@@ -206,7 +206,13 @@ export const createHttpApi = (): BrainariumApi => {
       writeClipboard(
         api.readDocument(relativePath).then((document) => document.text),
       ),
+    cloudSyncStatus: async () => ({ linked: false }),
     copyDocumentPath: () => unavailable("Copying a file path"),
+    linkCloudVault: () => unavailable("Cloud sync"),
+    listCloudVaults: () => unavailable("Cloud sync"),
+    onCloudSyncStatus: () => () => undefined,
+    syncCloudVaultNow: () => unavailable("Cloud sync"),
+    unlinkCloudVault: () => unavailable("Cloud sync"),
     createVault: async (name) => {
       const created = await call<RecentVault>(WEB_VAULTS_PATH, [name]);
       return openVault(created.id);

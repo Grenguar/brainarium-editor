@@ -2477,6 +2477,63 @@ kbd {
   padding-top: 0.75rem;
 }
 
+.cloud-sync {
+  border-top: 1px solid var(--br-border);
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 1.5rem;
+  padding-top: 0.75rem;
+}
+
+.cloud-sync-label {
+  color: var(--br-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  margin: 0;
+}
+
+.cloud-sync-state {
+  color: var(--br-text);
+  font-size: 0.85rem;
+  margin: 0;
+}
+
+.cloud-sync-form,
+.cloud-sync-form label,
+.cloud-sync-vaults {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.cloud-sync-form input {
+  border: 1px solid var(--br-border);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.4rem 0.5rem;
+}
+
+.cloud-sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cloud-sync button {
+  background: transparent;
+  border-radius: 6px;
+  color: var(--br-muted);
+  font-size: 0.85rem;
+  padding: 0.3rem 0.4rem;
+  text-align: left;
+}
+
+.cloud-sync button:hover:not(:disabled) {
+  background: var(--br-surface-raised);
+  color: var(--br-text);
+}
+
 .recent-vaults-toggle {
   align-items: center;
   background: transparent;

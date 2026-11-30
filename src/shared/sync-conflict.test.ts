@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseSyncConflictCopy } from "./sync-conflict";
+import { parseSyncConflictCopy, syncConflictCopyPath } from "./sync-conflict";
 
 describe("parseSyncConflictCopy", () => {
   it("recognizes a conflict copy and names its original", () => {
@@ -41,5 +41,20 @@ describe("parseSyncConflictCopy", () => {
     ]) {
       expect(parseSyncConflictCopy(name)).toBeUndefined();
     }
+  });
+});
+
+describe("syncConflictCopyPath", () => {
+  it("writes names the parser reads back", () => {
+    const at = new Date(2026, 10, 30, 9, 5, 7);
+    for (const original of ["note.md", "dir/sub/plan.csv", "README"]) {
+      const copy = syncConflictCopyPath(original, at, "ABCDEFG");
+      expect(parseSyncConflictCopy(copy)).toEqual({
+        deviceId: "ABCDEFG",
+        originalRelativePath: original,
+        timestamp: "2026-11-30 09:05:07",
+      });
+    }
+    expect(() => syncConflictCopyPath("a.md", at, "abc")).toThrow();
   });
 });

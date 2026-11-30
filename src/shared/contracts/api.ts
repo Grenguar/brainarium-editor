@@ -1,3 +1,4 @@
+import type { CloudLinkRequest, CloudSyncStatus } from "./cloud-sync";
 import type {
   BrainariumAppInfo,
   DocumentExportRequest,
@@ -32,6 +33,12 @@ export type BrainariumApi = {
   appInfo(): Promise<BrainariumAppInfo>;
   chooseVault(): Promise<ChooseVaultResult>;
   createVault(name: string): Promise<VaultSnapshot>;
+  cloudSyncStatus(): Promise<CloudSyncStatus>;
+  listCloudVaults(origin: string): Promise<RecentVault[]>;
+  linkCloudVault(request: CloudLinkRequest): Promise<CloudSyncStatus>;
+  unlinkCloudVault(): Promise<CloudSyncStatus>;
+  syncCloudVaultNow(): Promise<CloudSyncStatus>;
+  onCloudSyncStatus(callback: (status: CloudSyncStatus) => void): () => void;
   copyDocumentContent(relativePath: string): Promise<void>;
   copyDocumentPath(relativePath: string): Promise<void>;
   moveDocumentToTrash(relativePath: string): Promise<DocumentTrashResult>;

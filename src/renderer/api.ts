@@ -19,6 +19,7 @@ export const api: BrainariumApi = desktopApi ?? createHttpApi();
  */
 export const initialCapabilities: BrainariumCapabilities = {
   chooseVault: desktopApi !== undefined,
+  cloudSync: desktopApi !== undefined,
   copyPath: desktopApi !== undefined,
   createVault: false,
   exportPdf: desktopApi !== undefined,

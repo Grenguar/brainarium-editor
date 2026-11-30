@@ -1,0 +1,192 @@
+import { syncConflictCopyPath } from "../shared/sync-conflict";
+import {
+  CloudOfflineError,
+  CloudRequestError,
+  type CloudSyncClient,
+} from "./cloud-sync-client";
+import {
+  deleteSyncFile,
+  readSyncFile,
+  scanSyncManifest,
+  SyncPathError,
+  VersionCache,
+  writeSyncFile,
+} from "./sync-files";
+
+/** The version each path had when both sides last agreed. */
+export type SyncBase = Record<string, string>;
+
+export type SyncFolderOptions = {
+  base: SyncBase;
+  client: CloudSyncClient;
+  /** Seven base32 characters naming this device in conflict copies. */
+  deviceId: string;
+  localCache?: VersionCache;
+  localRoot: string;
+  now?: () => Date;
+  /** Removes a local file the cloud deleted; the desktop app uses the OS Trash. */
+  trash: (absolutePath: string) => Promise<void>;
+  vault: string;
+};
+
+export type SyncOutcome = {
+  base: SyncBase;
+  /** Conflict copies written by this pass. */
+  conflicts: string[];
+  /** Files copied or removed in either direction. */
+  changed: number;
+  /** Paths that failed for a reason other than being offline. */
+  failures: string[];
+};
+
+/**
+ * One pass of desktop folder sync (ADR-008), a three-way comparison of the
+ * local folder, the cloud vault, and the last agreed versions:
+ *
+ * - A file changed on one side only is copied to the other.
+ * - A deletion propagates only when the other side still has the last agreed
+ *   version; an edit wins over a concurrent delete (OPN-12).
+ * - A file changed on both sides keeps the cloud version at its path and the
+ *   local text in a `*.sync-conflict-*` copy, which is then uploaded too.
+ *
+ * Every write on either side is conditional on the version this pass saw, so
+ * an edit that lands mid-pass is never overwritten; it is settled next pass.
+ */
+export async function syncFolder(
+  options: SyncFolderOptions,
+): Promise<SyncOutcome> {
+  const { client, localRoot, vault } = options;
+  const now = options.now ?? (() => new Date());
+  const [local, remote] = await Promise.all([
+    scanSyncManifest(localRoot, options.localCache),
+    client.manifest(vault),
+  ]);
+  const base: SyncBase = { ...options.base };
+  const outcome: SyncOutcome = {
+    base,
+    changed: 0,
+    conflicts: [],
+    failures: [],
+  };
+
+  const upload = async (
+    relativePath: string,
+    remoteVersion: string | null,
+  ): Promise<void> => {
+    const file = await readSyncFile(localRoot, relativePath);
+    if (!file) return;
+    const result = await client.upload(
+      vault,
+      relativePath,
+      file.bytes,
+      remoteVersion,
+    );
+    if (result.status === "written") {
+      base[relativePath] = result.version;
+      outcome.changed += 1;
+    }
+  };
+
+  const download = async (
+    relativePath: string,
+    localVersion: string | null,
+  ): Promise<void> => {
+    const file = await client.download(vault, relativePath);
+    if (!file) return;
+    const result = await writeSyncFile(
+      localRoot,
+      relativePath,
+      file.bytes,
+      localVersion,
+    );
+    if (result.status === "written") {
+      base[relativePath] = result.version;
+      outcome.changed += 1;
+    }
+  };
+
+  const paths = new Set([
+    ...local.keys(),
+    ...remote.keys(),
+    ...Object.keys(base),
+  ]);
+  for (const relativePath of [...paths].sort()) {
+    const localVersion = local.get(relativePath)?.version;
+    const remoteVersion = remote.get(relativePath)?.version;
+    const baseVersion = base[relativePath];
+    try {
+      if (localVersion === remoteVersion) {
+        if (localVersion === undefined) delete base[relativePath];
+        else base[relativePath] = localVersion;
+      } else if (remoteVersion === baseVersion) {
+        // Only the local copy changed.
+        if (localVersion === undefined) {
+          const result = await client.remove(
+            vault,
+            relativePath,
+            remoteVersion!,
+          );
+          if (result.status === "written") {
+            delete base[relativePath];
+            outcome.changed += 1;
+          }
+        } else {
+          await upload(relativePath, remoteVersion ?? null);
+        }
+      } else if (localVersion === baseVersion) {
+        // Only the cloud copy changed.
+        if (remoteVersion === undefined) {
+          const result = await deleteSyncFile(
+            localRoot,
+            relativePath,
+            localVersion!,
+            options.trash,
+          );
+          if (result.status === "deleted") {
+            delete base[relativePath];
+            outcome.changed += 1;
+          }
+        } else {
+          await download(relativePath, localVersion ?? null);
+        }
+      } else if (remoteVersion === undefined) {
+        // Edited here, deleted in the cloud: the edit wins.
+        await upload(relativePath, null);
+      } else if (localVersion === undefined) {
+        // Deleted here, edited in the cloud: the edit wins.
+        await download(relativePath, null);
+      } else {
+        await keepBoth(relativePath, localVersion);
+      }
+    } catch (error) {
+      if (error instanceof CloudOfflineError) throw error;
+      if (
+        error instanceof CloudRequestError ||
+        error instanceof SyncPathError
+      ) {
+        outcome.failures.push(relativePath);
+        continue;
+      }
+      throw error;
+    }
+  }
+  return outcome;
+
+  async function keepBoth(
+    relativePath: string,
+    localVersion: string,
+  ): Promise<void> {
+    const mine = await readSyncFile(localRoot, relativePath);
+    if (!mine || mine.version !== localVersion) return;
+    const copyPath = syncConflictCopyPath(
+      relativePath,
+      now(),
+      options.deviceId,
+    );
+    const saved = await writeSyncFile(localRoot, copyPath, mine.bytes, null);
+    if (saved.status !== "written") return;
+    outcome.conflicts.push(copyPath);
+    await download(relativePath, localVersion);
+    await upload(copyPath, null);
+  }
+}

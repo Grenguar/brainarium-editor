@@ -21,6 +21,7 @@ export const webSnapshot = (
 export const webAppInfo = (canCreateVault: boolean): BrainariumAppInfo => ({
   capabilities: {
     chooseVault: false,
+    cloudSync: false,
     copyPath: false,
     createVault: canCreateVault,
     exportPdf: false,
