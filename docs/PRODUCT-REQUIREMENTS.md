@@ -19,7 +19,8 @@ The current corpus uses nested folders, YAML frontmatter, tasks, relative Markdo
 
 ## Non-goals for v1
 
-- Cloud sync, collaboration, mobile/web apps, accounts, or hosted storage.
+- Built-in sync, real-time collaboration, native mobile apps, accounts, hosted or multi-user storage, or a publicly reachable web service.
+- A self-hosted, single-owner web client reachable only over a private network is in scope; see [ADR-007](adr/007-self-hosted-private-web-access.md).
 - CSV editing or spreadsheet formulas.
 - Perfect Typora-compatible WYSIWYG or Notion-compatible block behavior.
 - Automatic vault-wide RAG, embeddings, or sending the entire vault to an agent.

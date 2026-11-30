@@ -41,6 +41,20 @@ MCP file and directory paths are normalized and non-hidden relative paths. The s
 
 This is intentional authority separation: the built-in Codex provider remains proposal-only under this document's agent contract, while an owner who installs `brainarium-mcp` and configures `read-write` for a vault grants that MCP server direct, capability-scoped write access. The MCP exposes no delete, rename, shell, network, arbitrary-folder, or graph-cache mutation tools.
 
+## Self-hosted web server
+
+`brainarium-server` ([ADR-007](adr/007-self-hosted-private-web-access.md)) is an optional headless Node process. It serves the renderer bundle and the same typed API the preload bridge exposes, using the same vault, save, watcher, search, and graph code as the Electron main process. Every vault path rule in this document applies unchanged.
+
+- **One vault.** `BRAINARIUM_VAULT` names one canonical vault per process. No request can choose, list, open, or switch a root, and recent-vault and chooser operations are unavailable.
+- **Loopback only.** The listener binds to `127.0.0.1` and has no option to bind elsewhere. Remote access goes through the private network's reverse proxy (`tailscale serve`); public tunnels such as Funnel are unsupported.
+- **Identity.** Every request, including static assets and the event stream, must carry `Tailscale-User-Login` with a login listed in `BRAINARIUM_ALLOWED_LOGINS`; otherwise the server returns 403 with no body detail.
+- **Request forgery.** Every `POST` must carry `Origin` equal to `BRAINARIUM_PUBLIC_ORIGIN` and `X-Brainarium-Client: web`. Request bodies are capped at 8 MiB and validated by the same guards as IPC arguments before any vault access.
+- **Responses.** HTML responses carry the renderer's Content Security Policy with `connect-src 'self'`, plus `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`. Static files come only from the built web bundle. Vault bytes are never served as executable content types.
+- **No host paths.** Snapshots, results, and errors carry vault-relative paths and an opaque vault id, never an absolute host path.
+- **Capabilities.** `appInfo` reports which host-integrated actions exist. The web server reports vault choice, Trash, PDF export, native image import, and Finder open as unavailable, and the API rejects those calls; the renderer hides them.
+- **Changes.** Vault and graph changes reach every connected client as Server-Sent Events with a periodic heartbeat. After reconnecting, a client re-reads the snapshot before trusting its open buffer. Concurrent saves from web clients, the desktop app, and the MCP resolve through the base-version conflict flow above.
+- **Application data.** Review and session state live in `BRAINARIUM_SERVER_DATA`, outside the vault, and follow the same bounded-store rules as the desktop app's application-support data.
+
 ## Distribution boundary
 
 Release builds run on their native target OS: unsigned macOS DMG and ZIP
