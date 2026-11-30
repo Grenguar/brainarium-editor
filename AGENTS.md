@@ -32,8 +32,10 @@ examples, and identifiers.
   never expose Node, arbitrary filesystem access, or shell execution.
 - Markdown source is canonical. Rendering must be sanitized and inert; raw HTML
   is never executable. CSV is read-only in v1.
-- MCP is a separate Rust stdio process with one configured `BRAINARIUM_VAULT`.
-  It works without Electron, and direct writes remain opt-in and version-checked.
+- MCP is a separate Rust process: stdio with one configured `BRAINARIUM_VAULT`
+  by default, or loopback-only streamable HTTP over a vaults root with login or
+  token auth (ADR-008). It works without Electron, and direct writes remain
+  opt-in and version-checked.
 - `.brainarium/graph-v1.json` is derived cache data, not vault content. Do not
   hand-edit it or let it enter vault listings, search, or MCP operations.
 - Preserve unrelated working-tree changes. Do not reset, clean, delete, or
