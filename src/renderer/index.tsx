@@ -20,6 +20,7 @@ import type {
 } from "../shared/contracts/vault";
 
 import { hasTextContent } from "../shared/documents";
+import { parseSyncConflictCopy } from "../shared/sync-conflict";
 import { CsvPreview } from "./csv-preview";
 import { changedCounts } from "./changed-counts";
 import { ChangeReviewPanel } from "./change-review-panel";
@@ -110,6 +111,14 @@ const TreeNode = ({
             <span aria-hidden="true">{icon}</span>
           )}
           {node.name}
+          {parseSyncConflictCopy(node.relativePath) && (
+            <span
+              className="tree-sync-conflict"
+              title="A sync tool kept this copy because two devices changed the file at once."
+            >
+              Conflict copy
+            </span>
+          )}
           {changedPaths.has(node.relativePath) && (
             <span
               aria-label="Changed since reviewed"
@@ -759,6 +768,15 @@ const App = (): React.JSX.Element => {
   );
   const document = session.base;
   const editorText = session.draft;
+  const syncConflict = document
+    ? parseSyncConflictCopy(document.relativePath)
+    : undefined;
+  const syncConflictOriginalExists =
+    syncConflict !== undefined &&
+    snapshot?.documents.some(
+      (candidate) =>
+        candidate.relativePath === syncConflict.originalRelativePath,
+    ) === true;
   const [recentVaults, setRecentVaults] = useState<RecentVault[]>([]);
   const [isChoosing, setIsChoosing] = useState(false);
   const [isCopying, setIsCopying] = useState(false);
@@ -2433,6 +2451,28 @@ const App = (): React.JSX.Element => {
                   )}
                 </div>
               </header>
+              {syncConflict && (
+                <section className="document-sync-conflict" role="status">
+                  <span>
+                    Conflict copy saved by a sync tool on device{" "}
+                    {syncConflict.deviceId} at {syncConflict.timestamp}. Compare
+                    it with the original, keep what you need, then move this
+                    copy to the Trash.
+                  </span>
+                  {syncConflictOriginalExists ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void readDocument(syncConflict.originalRelativePath)
+                      }
+                    >
+                      Open original
+                    </button>
+                  ) : (
+                    <span>The original is no longer in the vault.</span>
+                  )}
+                </section>
+              )}
               {document.kind === "markdown" && changeReview && (
                 <section className="document-change-notice" role="status">
                   <span aria-hidden="true" className="tree-change-dot" />
