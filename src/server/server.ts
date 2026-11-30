@@ -3,20 +3,25 @@ import { realpath, stat } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 
-import { VaultContext } from "../core/vault-context";
+import type { VaultContext } from "../core/vault-context";
 import { isPathInside } from "../main/security/vault-paths";
 import {
   isWebRpcMethod,
+  WEB_APP_INFO_PATH,
   WEB_CLIENT_HEADER,
   WEB_CLIENT_HEADER_VALUE,
-  WEB_EVENTS_PATH,
   WEB_GRAPH_CHANGED_EVENT,
-  WEB_RPC_PATH_PREFIX,
   WEB_VAULT_CHANGED_EVENT,
+  WEB_VAULTS_PATH,
 } from "../shared/contracts/web";
 import { decodeWire, encodeWire } from "../shared/wire";
 import { SERVER_HOST, type ServerConfig } from "./config";
-import { RPC_HANDLERS, webSnapshot } from "./rpc";
+import { RPC_HANDLERS, webAppInfo, webSnapshot } from "./rpc";
+import {
+  VaultNameError,
+  VaultNotFoundError,
+  VaultRegistry,
+} from "./vault-registry";
 
 /** The identity header Tailscale `serve` sets after authenticating a peer. */
 export const IDENTITY_HEADER = "tailscale-user-login";
@@ -95,6 +100,18 @@ const readBody = async (request: http.IncomingMessage): Promise<string> => {
   return Buffer.concat(chunks).toString("utf8");
 };
 
+/**
+ * Splits a raw request path into decoded segments. Decoding each segment on
+ * its own keeps an encoded `/` inside a vault name from becoming a separator.
+ */
+const pathSegments = (rawPathname: string): string[] => {
+  try {
+    return rawPathname.split("/").slice(1).map(decodeURIComponent);
+  } catch {
+    throw new HttpError(400, "Malformed path.");
+  }
+};
+
 export type BrainariumServer = {
   close(): Promise<void>;
   /** The bound port, which differs from the configured one when it is 0. */
@@ -102,9 +119,9 @@ export type BrainariumServer = {
 };
 
 /**
- * Starts `brainarium-server` (ADR-007): the web client and its API for one
- * vault, on loopback only, behind a private-network proxy that vouches for
- * the caller.
+ * Starts `brainarium-server` (ADR-007, ADR-008): the web client and its API
+ * for one vault or a root of vaults, on loopback only, behind a
+ * private-network proxy that vouches for the caller.
  *
  * Every request must carry an allowlisted identity and the public host; every
  * state-changing request must also carry the public origin and the client
@@ -118,30 +135,40 @@ export async function startBrainariumServer(
   // target. A DNS-rebinding page arrives with its own hostname instead, so
   // anything else is refused. Filled in once the port is bound.
   const allowedHosts = new Set([new URL(config.publicOrigin).host]);
-  const eventStreams = new Set<http.ServerResponse>();
+  const eventStreams = new Map<string, Set<http.ServerResponse>>();
 
-  const broadcast = (event: string, value: unknown): void => {
+  const broadcast = (vault: string, event: string, value: unknown): void => {
     const frame = `event: ${event}\ndata: ${encodeWire(value)}\n\n`;
-    for (const stream of eventStreams) stream.write(frame);
+    for (const stream of eventStreams.get(vault) ?? []) stream.write(frame);
   };
 
-  const vaults = new VaultContext(
+  const registry = new VaultRegistry(
+    config.vaults,
     { dataDir: config.dataDir, indexerBin: config.indexerBin },
     {
-      graphChanged: (graph) => broadcast(WEB_GRAPH_CHANGED_EVENT, graph),
-      vaultChanged: (snapshot) =>
-        broadcast(WEB_VAULT_CHANGED_EVENT, webSnapshot(snapshot)),
+      graphChanged: (vault, graph) =>
+        broadcast(vault, WEB_GRAPH_CHANGED_EVENT, graph),
+      vaultChanged: (vault, snapshot) =>
+        broadcast(vault, WEB_VAULT_CHANGED_EVENT, webSnapshot(snapshot, vault)),
     },
+    (vault) => (eventStreams.get(vault)?.size ?? 0) > 0,
   );
-  await vaults.openVault(config.vaultPath);
+  // A single fixed vault opens at start, so a bad path fails fast.
+  if (config.vaults.kind === "single") {
+    const [only] = await registry.list();
+    if (only) await registry.context(only.name);
+  }
   const webRoot = await realpath(config.webRoot);
 
-  const scrubbedMessage = (error: unknown): string => {
+  const scrubbedMessage = async (
+    error: unknown,
+    vault: string,
+  ): Promise<string> => {
     // Filesystem errors name host paths; the client gets a generic message.
     if (!(error instanceof Error) || "code" in error) {
       return "The vault could not complete that request.";
     }
-    const rootPath = vaults.active?.rootPath;
+    const rootPath = await registry.rootPathOf(vault);
     return rootPath
       ? error.message.split(rootPath).join("<vault>")
       : error.message;
@@ -157,11 +184,8 @@ export async function startBrainariumServer(
     }
   };
 
-  const handleRpc = async (
-    request: http.IncomingMessage,
-    response: http.ServerResponse,
-    method: string,
-  ): Promise<void> => {
+  /** A browser `POST`: the public origin plus the client marker header. */
+  const requireWebPost = (request: http.IncomingMessage): void => {
     if (request.method !== "POST") throw new HttpError(405, "Use POST.");
     if (
       request.headers.origin !== config.publicOrigin ||
@@ -169,32 +193,84 @@ export async function startBrainariumServer(
     ) {
       throw new HttpError(403, "Forbidden.");
     }
-    if (!isWebRpcMethod(method)) {
-      throw new HttpError(501, "That action is not available here.");
-    }
+  };
 
-    let args: unknown[];
+  const readArgs = async (
+    request: http.IncomingMessage,
+  ): Promise<unknown[]> => {
     try {
       const body = decodeWire(await readBody(request)) as { args?: unknown };
       if (!Array.isArray(body.args)) throw new Error("args");
-      args = body.args;
+      return body.args;
     } catch (error) {
       if (error instanceof HttpError) throw error;
       throw new HttpError(400, "Malformed request.");
     }
+  };
 
+  const vaultContext = async (vault: string): Promise<VaultContext> => {
     try {
-      const result = await RPC_HANDLERS[method](vaults, args);
-      send(response, 200, encodeWire({ result }));
+      return await registry.context(vault);
     } catch (error) {
-      send(response, 422, encodeWire({ error: scrubbedMessage(error) }));
+      if (error instanceof VaultNotFoundError) {
+        throw new HttpError(404, error.message);
+      }
+      throw new HttpError(500, "That vault could not be opened.");
     }
   };
 
-  const handleEvents = (
+  const handleVaults = async (
     request: http.IncomingMessage,
     response: http.ServerResponse,
-  ): void => {
+  ): Promise<void> => {
+    if (request.method === "GET") {
+      send(response, 200, encodeWire({ result: await registry.list() }));
+      return;
+    }
+    requireWebPost(request);
+    const [name] = await readArgs(request);
+    if (typeof name !== "string") throw new HttpError(400, "Name a vault.");
+    try {
+      send(response, 200, encodeWire({ result: await registry.create(name) }));
+    } catch (error) {
+      if (error instanceof VaultNameError) {
+        throw new HttpError(400, error.message);
+      }
+      throw error;
+    }
+  };
+
+  const handleRpc = async (
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+    vault: string,
+    method: string,
+  ): Promise<void> => {
+    requireWebPost(request);
+    if (!isWebRpcMethod(method)) {
+      throw new HttpError(501, "That action is not available here.");
+    }
+    const args = await readArgs(request);
+    const context = await vaultContext(vault);
+    try {
+      const result = await RPC_HANDLERS[method](context, args, vault);
+      send(response, 200, encodeWire({ result }));
+    } catch (error) {
+      send(
+        response,
+        422,
+        encodeWire({ error: await scrubbedMessage(error, vault) }),
+      );
+    }
+  };
+
+  const handleEvents = async (
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+    vault: string,
+  ): Promise<void> => {
+    if (request.method !== "GET") throw new HttpError(405, "Use GET.");
+    const context = await vaultContext(vault);
     response.writeHead(200, {
       ...baseHeaders,
       "cache-control": "no-store",
@@ -203,21 +279,43 @@ export async function startBrainariumServer(
       "x-accel-buffering": "no",
     });
     // A (re)connecting client catches up before trusting its open buffer.
-    const snapshot = vaults.active;
+    const snapshot = context.active;
     if (snapshot) {
       response.write(
-        `event: ${WEB_VAULT_CHANGED_EVENT}\ndata: ${encodeWire(webSnapshot(snapshot))}\n\n`,
+        `event: ${WEB_VAULT_CHANGED_EVENT}\ndata: ${encodeWire(webSnapshot(snapshot, vault))}\n\n`,
       );
     }
-    eventStreams.add(response);
+    let streams = eventStreams.get(vault);
+    if (!streams) {
+      streams = new Set();
+      eventStreams.set(vault, streams);
+    }
+    streams.add(response);
     const heartbeat = setInterval(
       () => response.write(": heartbeat\n\n"),
       HEARTBEAT_MS,
     );
     request.on("close", () => {
       clearInterval(heartbeat);
-      eventStreams.delete(response);
+      streams.delete(response);
     });
+  };
+
+  /** `/api/v/<vault>/rpc/<method>` and `/api/v/<vault>/events`. */
+  const handleVaultApi = async (
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+    segments: string[],
+  ): Promise<void> => {
+    const [vault, kind, method, ...rest] = segments;
+    if (!vault || rest.length > 0) throw new HttpError(404, "Not found.");
+    if (kind === "rpc" && method) {
+      await handleRpc(request, response, vault, method);
+    } else if (kind === "events" && method === undefined) {
+      await handleEvents(request, response, vault);
+    } else {
+      throw new HttpError(404, "Not found.");
+    }
   };
 
   const handleStatic = async (
@@ -262,18 +360,22 @@ export async function startBrainariumServer(
       try {
         authorize(request);
         const url = new URL(request.url ?? "/", "http://placeholder");
-        const pathname = decodeURIComponent(url.pathname);
-        if (pathname === WEB_EVENTS_PATH) {
-          if (request.method !== "GET") throw new HttpError(405, "Use GET.");
-          handleEvents(request, response);
-        } else if (pathname.startsWith(WEB_RPC_PATH_PREFIX)) {
-          await handleRpc(
-            request,
+        const segments = pathSegments(url.pathname);
+        if (url.pathname === WEB_APP_INFO_PATH) {
+          requireWebPost(request);
+          send(
             response,
-            pathname.slice(WEB_RPC_PATH_PREFIX.length),
+            200,
+            encodeWire({ result: webAppInfo(registry.canCreate) }),
           );
+        } else if (url.pathname === WEB_VAULTS_PATH) {
+          await handleVaults(request, response);
+        } else if (segments[0] === "api" && segments[1] === "v") {
+          await handleVaultApi(request, response, segments.slice(2));
+        } else if (segments[0] === "api") {
+          throw new HttpError(404, "Not found.");
         } else {
-          await handleStatic(request, response, pathname);
+          await handleStatic(request, response, segments.join("/"));
         }
       } catch (error) {
         if (response.headersSent) {
@@ -299,11 +401,11 @@ export async function startBrainariumServer(
 
   return {
     close: async () => {
-      vaults.close();
-      for (const stream of eventStreams) stream.end();
+      for (const streams of eventStreams.values()) {
+        for (const stream of streams) stream.end();
+      }
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      // Background review work queues ahead of this, so state is flushed.
-      await vaults.reviewStates();
+      await registry.close();
     },
     port,
   };

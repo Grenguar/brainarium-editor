@@ -80,6 +80,11 @@ BRAINARIUM_VAULT="/absolute/path/to/vault" \
 tailscale serve --bg --https=443 http://127.0.0.1:4477
 ```
 
+To serve several vaults, set `BRAINARIUM_VAULTS_ROOT` to a folder instead of
+`BRAINARIUM_VAULT`. Every visible folder inside it becomes a vault the browser
+can open, and the web client can create new ones
+([ADR-008](docs/adr/008-cloud-vaults-s3-fargate.md)).
+
 Open the `ts.net` address from any device signed in to your tailnet. For a
 local check without Tailscale, set `BRAINARIUM_PUBLIC_ORIGIN` to
 `http://localhost:4477` and send the header yourself, for example with

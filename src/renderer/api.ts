@@ -20,8 +20,9 @@ export const api: BrainariumApi = desktopApi ?? createHttpApi();
 export const initialCapabilities: BrainariumCapabilities = {
   chooseVault: desktopApi !== undefined,
   copyPath: desktopApi !== undefined,
+  createVault: false,
   exportPdf: desktopApi !== undefined,
   importImage: desktopApi !== undefined,
-  recentVaults: desktopApi !== undefined,
+  recentVaults: true,
   trash: desktopApi !== undefined,
 };

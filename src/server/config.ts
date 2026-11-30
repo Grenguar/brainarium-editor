@@ -1,9 +1,12 @@
 import path from "node:path";
 
+import type { VaultSource } from "./vault-registry";
+
 /**
- * Configuration for one `brainarium-server` process (ADR-007). It is read
- * once from the environment, mirroring `brainarium-mcp`: a client can never
- * choose or change the vault, the listener, or who may connect.
+ * Configuration for one `brainarium-server` process (ADR-007, ADR-008). It
+ * is read once from the environment, mirroring `brainarium-mcp`: a client
+ * can pick only among the vaults this names, and never the listener or who
+ * may connect.
  */
 export type ServerConfig = {
   /** Logins the private-network proxy may vouch for, compared exactly. */
@@ -14,7 +17,8 @@ export type ServerConfig = {
   port: number;
   /** The browser-facing origin, such as `https://host.tailnet.ts.net`. */
   publicOrigin: string;
-  vaultPath: string;
+  /** `BRAINARIUM_VAULT` (one vault) or `BRAINARIUM_VAULTS_ROOT` (every child). */
+  vaults: VaultSource;
   /** The built web client (`dist/web`). */
   webRoot: string;
 };
@@ -34,11 +38,24 @@ export const readServerConfig = (
   environment: NodeJS.ProcessEnv,
   defaults: { indexerBin: string; webRoot: string },
 ): ServerConfig => {
-  const vaultPath = path.resolve(required(environment, "BRAINARIUM_VAULT"));
-  const dataDir = path.resolve(required(environment, "BRAINARIUM_SERVER_DATA"));
-  if (dataDir === vaultPath || dataDir.startsWith(`${vaultPath}${path.sep}`)) {
+  const single = environment.BRAINARIUM_VAULT?.trim();
+  const root = environment.BRAINARIUM_VAULTS_ROOT?.trim();
+  if (Boolean(single) === Boolean(root)) {
     throw new ServerConfigError(
-      "BRAINARIUM_SERVER_DATA must be outside the vault.",
+      "Set exactly one of BRAINARIUM_VAULT and BRAINARIUM_VAULTS_ROOT.",
+    );
+  }
+  const vaults: VaultSource = single
+    ? { kind: "single", vaultPath: path.resolve(single) }
+    : { kind: "root", root: path.resolve(root ?? "") };
+  const servedPath = vaults.kind === "single" ? vaults.vaultPath : vaults.root;
+  const dataDir = path.resolve(required(environment, "BRAINARIUM_SERVER_DATA"));
+  if (
+    dataDir === servedPath ||
+    dataDir.startsWith(`${servedPath}${path.sep}`)
+  ) {
+    throw new ServerConfigError(
+      "BRAINARIUM_SERVER_DATA must be outside the served vaults.",
     );
   }
 
@@ -79,7 +96,7 @@ export const readServerConfig = (
     indexerBin: environment.BRAINARIUM_INDEXER_BIN ?? defaults.indexerBin,
     port,
     publicOrigin,
-    vaultPath,
+    vaults,
     webRoot: environment.BRAINARIUM_WEB_ROOT ?? defaults.webRoot,
   };
 };

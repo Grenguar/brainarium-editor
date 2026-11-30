@@ -31,6 +31,7 @@ export type ChooseVaultResult =
 export type BrainariumApi = {
   appInfo(): Promise<BrainariumAppInfo>;
   chooseVault(): Promise<ChooseVaultResult>;
+  createVault(name: string): Promise<VaultSnapshot>;
   copyDocumentContent(relativePath: string): Promise<void>;
   copyDocumentPath(relativePath: string): Promise<void>;
   moveDocumentToTrash(relativePath: string): Promise<DocumentTrashResult>;

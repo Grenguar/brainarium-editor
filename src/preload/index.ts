@@ -27,6 +27,10 @@ const api: BrainariumApi = {
   appInfo: (): Promise<BrainariumAppInfo> => ipcRenderer.invoke("app:info"),
   chooseVault: (): Promise<ChooseVaultResult> =>
     ipcRenderer.invoke("vault:choose"),
+  createVault: (): Promise<VaultSnapshot> =>
+    Promise.reject(
+      new Error("Creating a cloud vault is not available in the desktop app."),
+    ),
   readDocument: (relativePath: string): Promise<VaultDocumentContent> =>
     ipcRenderer.invoke("document:read", relativePath),
   changeReview: (

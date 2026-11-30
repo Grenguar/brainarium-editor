@@ -1,14 +1,20 @@
 import type { BrainariumApi } from "../shared/contracts/api";
 import {
+  WEB_APP_INFO_PATH,
   WEB_CLIENT_HEADER,
   WEB_CLIENT_HEADER_VALUE,
-  WEB_EVENTS_PATH,
   WEB_GRAPH_CHANGED_EVENT,
-  WEB_RPC_PATH_PREFIX,
   WEB_VAULT_CHANGED_EVENT,
+  WEB_VAULTS_PATH,
+  webVaultPath,
   type WebRpcMethod,
 } from "../shared/contracts/web";
-import type { VaultLinkGraph, VaultSnapshot } from "../shared/contracts/vault";
+import type {
+  RecentVault,
+  RestoredVaultSession,
+  VaultLinkGraph,
+  VaultSnapshot,
+} from "../shared/contracts/vault";
 import { validatedExternalUrl } from "../shared/external-links";
 import { decodeWire, encodeWire } from "../shared/wire";
 
@@ -37,47 +43,90 @@ const writeClipboard = async (text: Promise<string>): Promise<void> => {
 
 type Listener<T> = (value: T) => void;
 
+/** The last vault this browser opened, so a reload returns to it. */
+const SELECTED_VAULT_KEY = "brainarium.web.vault";
+
+const storedVault = (): string | undefined => {
+  try {
+    return window.localStorage.getItem(SELECTED_VAULT_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const storeVault = (vault: string | undefined): void => {
+  try {
+    if (vault) window.localStorage.setItem(SELECTED_VAULT_KEY, vault);
+    else window.localStorage.removeItem(SELECTED_VAULT_KEY);
+  } catch {
+    // Private windows may refuse storage; the next load asks again.
+  }
+};
+
+class HttpApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 /**
- * The renderer's API over HTTP, for the self-hosted web server (ADR-007).
+ * The renderer's API over HTTP, for the self-hosted web server (ADR-007)
+ * and its cloud vaults (ADR-008). One vault is open at a time; its name
+ * scopes every vault call and the event stream.
  *
  * Identity comes from the private-network proxy in front of the server, so
  * requests carry no credentials of their own. Host-integrated actions that
  * the server reports as unavailable reject rather than pretending to work.
  */
 export const createHttpApi = (): BrainariumApi => {
-  const rpc = async <T>(
-    method: WebRpcMethod,
-    ...args: unknown[]
+  const call = async <T>(
+    path: string,
+    args: unknown[] = [],
+    method: "GET" | "POST" = "POST",
   ): Promise<T> => {
-    const response = await fetch(`${WEB_RPC_PATH_PREFIX}${method}`, {
-      body: encodeWire({ args }),
+    const response = await fetch(path, {
+      ...(method === "POST" ? { body: encodeWire({ args }) } : {}),
       credentials: "same-origin",
       headers: {
         "content-type": "application/json",
         [WEB_CLIENT_HEADER]: WEB_CLIENT_HEADER_VALUE,
       },
-      method: "POST",
+      method,
     });
     const body = decodeWire(await response.text()) as {
       error?: string;
       result?: T;
     };
     if (!response.ok) {
-      throw new Error(body.error ?? `Request failed (${response.status}).`);
+      throw new HttpApiError(
+        response.status,
+        body.error ?? `Request failed (${response.status}).`,
+      );
     }
     return body.result as T;
+  };
+
+  let vault: string | undefined;
+
+  const rpc = <T>(method: WebRpcMethod, ...args: unknown[]): Promise<T> => {
+    if (!vault) return Promise.reject(new Error("No vault is open."));
+    return call<T>(`${webVaultPath(vault)}/rpc/${method}`, args);
   };
 
   const vaultListeners = new Set<Listener<VaultSnapshot>>();
   const graphListeners = new Set<Listener<VaultLinkGraph>>();
   let events: EventSource | undefined;
 
-  // One stream serves every subscriber. The server sends the current snapshot
-  // whenever a stream (re)connects, so a client that slept or lost the network
-  // catches up before it trusts an open buffer again.
+  // One stream serves every subscriber of the open vault. The server sends
+  // the current snapshot whenever a stream (re)connects, so a client that
+  // slept or lost the network catches up before it trusts an open buffer.
   const ensureEvents = (): void => {
-    if (events) return;
-    events = new EventSource(WEB_EVENTS_PATH);
+    if (events || !vault) return;
+    if (vaultListeners.size === 0 && graphListeners.size === 0) return;
+    events = new EventSource(`${webVaultPath(vault)}/events`);
     events.addEventListener(WEB_VAULT_CHANGED_EVENT, (event) => {
       const snapshot = decodeWire((event as MessageEvent<string>).data);
       for (const listener of vaultListeners) {
@@ -92,6 +141,53 @@ export const createHttpApi = (): BrainariumApi => {
     });
   };
 
+  const selectVault = (next: string | undefined): void => {
+    if (next === vault) return;
+    events?.close();
+    events = undefined;
+    vault = next;
+    storeVault(next);
+    ensureEvents();
+  };
+
+  const listVaults = (): Promise<RecentVault[]> =>
+    call<RecentVault[]>(WEB_VAULTS_PATH, [], "GET");
+
+  const openVault = async (id: string): Promise<VaultSnapshot> => {
+    selectVault(id);
+    const restored = await rpc<RestoredVaultSession>("restoreVaultSession");
+    if (!restored.snapshot) throw new Error("That vault is unavailable.");
+    return restored.snapshot;
+  };
+
+  /**
+   * Reopens the vault this browser used last when it still exists, or the
+   * only vault when there is just one. Otherwise the welcome screen lists
+   * the vaults to choose from.
+   */
+  const restoreVaultSession = async (): Promise<RestoredVaultSession> => {
+    if (!vault) {
+      const vaults = await listVaults();
+      const remembered = storedVault();
+      const choice = vaults.some((listed) => listed.id === remembered)
+        ? remembered
+        : vaults.length === 1
+          ? vaults[0]?.id
+          : undefined;
+      if (!choice) return { scrollPositions: {} };
+      selectVault(choice);
+    }
+    try {
+      return await rpc<RestoredVaultSession>("restoreVaultSession");
+    } catch (error) {
+      if (error instanceof HttpApiError && error.status === 404) {
+        selectVault(undefined);
+        return { scrollPositions: {} };
+      }
+      throw error;
+    }
+  };
+
   const subscribe = <T>(
     listeners: Set<Listener<T>>,
     callback: Listener<T>,
@@ -102,7 +198,7 @@ export const createHttpApi = (): BrainariumApi => {
   };
 
   const api: BrainariumApi = {
-    appInfo: () => rpc("appInfo"),
+    appInfo: () => call(WEB_APP_INFO_PATH),
     buildVaultLinkGraph: () => rpc("buildVaultLinkGraph"),
     changeReview: (relativePath) => rpc("changeReview", relativePath),
     chooseVault: () => unavailable("Choosing a vault"),
@@ -111,9 +207,13 @@ export const createHttpApi = (): BrainariumApi => {
         api.readDocument(relativePath).then((document) => document.text),
       ),
     copyDocumentPath: () => unavailable("Copying a file path"),
+    createVault: async (name) => {
+      const created = await call<RecentVault>(WEB_VAULTS_PATH, [name]);
+      return openVault(created.id);
+    },
     exportDocumentPdf: () => unavailable("PDF export"),
     importImage: () => unavailable("Image import"),
-    listRecentVaults: async () => [],
+    listRecentVaults: listVaults,
     markAllReviewed: () => rpc("markAllReviewed"),
     markReviewed: (relativePath) => rpc("markReviewed", relativePath),
     moveDocumentToTrash: () => unavailable("Moving a file to the Trash"),
@@ -125,11 +225,11 @@ export const createHttpApi = (): BrainariumApi => {
       if (!url) throw new Error("That external link is not allowed.");
       window.open(url, "_blank", "noopener,noreferrer");
     },
-    openRecentVault: () => unavailable("Opening a recent vault"),
+    openRecentVault: openVault,
     pendingDocumentOpen: async () => undefined,
     readDocument: (relativePath) => rpc("readDocument", relativePath),
     readLocalImage: (request) => rpc("readLocalImage", request),
-    restoreVaultSession: () => rpc("restoreVaultSession"),
+    restoreVaultSession,
     reviewStates: () => rpc("reviewStates"),
     saveDocument: (input) => rpc("saveDocument", input),
     saveVaultSession: (session) => rpc("saveVaultSession", session),
