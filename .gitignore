@@ -22,3 +22,6 @@ graphify-out/
 out/
 dist/
 node_modules/
+
+# Local vaults for deploy/docker/compose.yaml
+deploy/docker/vaults/

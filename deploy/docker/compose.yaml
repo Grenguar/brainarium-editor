@@ -1,0 +1,53 @@
+# The Fargate task's web and mcp containers on one machine, for a local check
+# (ADR-008). Caddy stands in for tailscale serve and vouches for one login.
+#
+#   docker compose -f deploy/docker/compose.yaml up --build
+#   open http://localhost:8080
+#
+# Vaults live in deploy/docker/vaults/<name>/ (ignored by git).
+name: brainarium-local
+
+x-identity: &identity
+  BRAINARIUM_ALLOWED_LOGINS: you@example.com
+
+services:
+  web:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/web.Dockerfile
+    environment:
+      <<: *identity
+      BRAINARIUM_PUBLIC_ORIGIN: http://localhost:8080
+    # Bind-mounted host folders are owned by you, not uid 2470.
+    user: "0:0"
+    read_only: true
+    volumes:
+      - ./vaults:/data/vaults
+      - state:/data/state
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  mcp:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/mcp.Dockerfile
+    environment:
+      <<: *identity
+      BRAINARIUM_PUBLIC_HOST: localhost:8080
+      BRAINARIUM_MCP_TOKENS: ${BRAINARIUM_MCP_TOKENS:-[]}
+    user: "0:0"
+    read_only: true
+    network_mode: service:web
+    volumes:
+      - ./vaults:/data/vaults
+
+  proxy:
+    image: caddy:2-alpine
+    environment:
+      BRAINARIUM_LOCAL_LOGIN: you@example.com
+    network_mode: service:web
+    volumes:
+      - ./Caddyfile.local:/etc/caddy/Caddyfile:ro
+
+volumes:
+  state:

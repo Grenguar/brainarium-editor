@@ -1,0 +1,14 @@
+# Stands in for `tailscale serve` when running the images locally: it adds
+# the identity header Tailscale would set and routes /mcp/ to the MCP.
+:8080 {
+	handle /mcp/* {
+		reverse_proxy 127.0.0.1:4480 {
+			header_up Tailscale-User-Login {$BRAINARIUM_LOCAL_LOGIN}
+		}
+	}
+	handle {
+		reverse_proxy 127.0.0.1:4477 {
+			header_up Tailscale-User-Login {$BRAINARIUM_LOCAL_LOGIN}
+		}
+	}
+}
