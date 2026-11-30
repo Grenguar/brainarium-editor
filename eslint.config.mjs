@@ -42,6 +42,7 @@ export default tseslint.config(
     files: ["*.js"],
     languageOptions: {
       globals: {
+        __dirname: "readonly",
         module: "readonly",
         require: "readonly",
       },

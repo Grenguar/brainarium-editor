@@ -92,6 +92,11 @@ export const MarkdownEditor = forwardRef<
         extensions: [
           basicSetup,
           ...(mode === "assisted" ? [markdown()] : []),
+          // Desktop windows scroll long lines; a phone has no room to.
+          ...(window.matchMedia?.("(max-width: 860px), (pointer: coarse)")
+            .matches
+            ? [EditorView.lineWrapping]
+            : []),
           keymap.of([
             {
               key: "Mod-s",

@@ -21,8 +21,8 @@
     "package": "pnpm run build:rust && electron-forge package",
     "make": "pnpm run build:rust && electron-forge make",
     "make:local-update": "pnpm version patch --no-git-tag-version && pnpm run make",
-    "format": "prettier --write package.json pnpm-workspace.yaml forge.config.js webpack.rules.js webpack.main.config.js webpack.renderer.config.js tsconfig.json eslint.config.mjs playwright.config.ts vitest.config.mts src tests .github/workflows",
-    "format:check": "prettier --check package.json pnpm-workspace.yaml forge.config.js webpack.rules.js webpack.main.config.js webpack.renderer.config.js tsconfig.json eslint.config.mjs playwright.config.ts vitest.config.mts src tests .github/workflows",
+    "format": "prettier --write package.json pnpm-workspace.yaml forge.config.js webpack.rules.js webpack.main.config.js webpack.renderer.config.js webpack.web.config.js webpack.server.config.js tsconfig.json eslint.config.mjs playwright.config.ts vitest.config.mts src tests .github/workflows",
+    "format:check": "prettier --check package.json pnpm-workspace.yaml forge.config.js webpack.rules.js webpack.main.config.js webpack.renderer.config.js webpack.web.config.js webpack.server.config.js tsconfig.json eslint.config.mjs playwright.config.ts vitest.config.mts src tests .github/workflows",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -30,7 +30,10 @@
     "test:e2e": "pnpm run package && playwright test",
     "check:rust": "cargo fmt --manifest-path rust/Cargo.toml --check && cargo clippy --manifest-path rust/Cargo.toml -- -D warnings && cargo test --manifest-path rust/Cargo.toml",
     "quality": "pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm test && pnpm run check:rust && pnpm run build",
-    "build": "pnpm run package"
+    "build": "pnpm run package && pnpm run build:web && pnpm run build:server",
+    "build:web": "webpack --config webpack.web.config.js",
+    "build:server": "webpack --config webpack.server.config.js",
+    "serve:web": "pnpm run build:rust && pnpm run build:web && pnpm run build:server && node dist/server/main.js"
   },
   "license": "Apache-2.0",
   "devDependencies": {

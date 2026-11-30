@@ -62,6 +62,30 @@ BRAINARIUM_VAULT="/absolute/path/to/vault" \
 See [brainarium-mcp/README.md](brainarium-mcp/README.md) for Cargo, Docker,
 Claude Desktop, Claude Code, Codex, and per-vault configuration instructions.
 
+## Local web server
+
+`brainarium-server` serves the renderer to a browser for one vault
+([ADR-007](docs/adr/007-self-hosted-private-web-access.md)). It listens on
+`127.0.0.1` only and refuses any request without an allowlisted
+`Tailscale-User-Login` header, so a plain browser tab gets 403 until a proxy
+vouches for it:
+
+```sh
+BRAINARIUM_VAULT="/absolute/path/to/vault" \
+  BRAINARIUM_SERVER_DATA="$HOME/.local/state/brainarium-server" \
+  BRAINARIUM_ALLOWED_LOGINS="you@example.com" \
+  BRAINARIUM_PUBLIC_ORIGIN="https://your-mac.your-tailnet.ts.net" \
+  pnpm run serve:web
+
+tailscale serve --bg --https=443 http://127.0.0.1:4477
+```
+
+Open the `ts.net` address from any device signed in to your tailnet. For a
+local check without Tailscale, set `BRAINARIUM_PUBLIC_ORIGIN` to
+`http://localhost:4477` and send the header yourself, for example with
+Playwright's `extraHTTPHeaders`. Hosting it on an always-on machine is covered
+in [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
+
 ## Required pull-request tags
 
 Apply exactly one `type:*`, one `area:*`, and one `priority:*` label. Apply `status:*` labels only when they describe the current review state. The complete taxonomy is in [`.github/labels.yml`](.github/labels.yml).
