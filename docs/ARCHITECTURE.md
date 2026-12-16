@@ -116,6 +116,18 @@ Uses Node's recursive native watch as the fast path, ignores the derived `.brain
 
 `brainarium-mcp/` is a separately packaged Rust stdio service for Claude Desktop, Claude Code, and other MCP clients. It does not invoke Electron and owns a distinct, config-authorized filesystem capability. Its launch environment selects exactly one canonical active vault (`BRAINARIUM_VAULT`) and explicit write authority (`BRAINARIUM_MCP_ALLOW_WRITE=true`); changing vaults means starting a separate process with a new configuration. The service returns relative document paths, requires SHA-256 optimistic versions for replacement writes, and atomically writes within the configured vault. `create_directory` creates only validated non-hidden vault-relative paths, while `write_file` can create those parents only with an explicit `createParents` request. Read-only graph tools build their result directly from Markdown source, leaving the cache private to the indexer. Electron's vault watcher observes those Markdown writes and refreshes the already enabled graph cache. It deliberately cannot select arbitrary roots, delete/rename files, run shell commands, access the network, or expose `.brainarium` internals.
 
+### Shared core and self-hosted web server
+
+`src/core/` holds the Electron-free vault session (`VaultContext`): the active vault, watcher, review and session stores, graph rebuilds, and change subscriptions. Host integrations such as Trash, clipboard, and external links arrive through a small `PlatformPort`, and `electron` imports are forbidden in `src/core/`, `src/shared/`, and `src/server/`. The Electron main process is an IPC adapter over that core.
+
+`brainarium-server` ([ADR-007](adr/007-self-hosted-private-web-access.md)) is a second adapter over the same core. It serves the renderer as a web bundle, maps API methods to `POST /api/rpc/<method>`, streams changes as Server-Sent Events, and is reachable only through a loopback-bound private-network proxy. The renderer reads its API from one module that returns either the preload bridge or an HTTP client, and it hides actions the host reports as unavailable.
+
+```text
+ Electron renderer ─ preload IPC ─► Electron main ─┐
+                                                   ├─► src/core VaultContext ─► vault
+ Browser (tailnet) ─ HTTPS proxy ─► brainarium-server ┘
+```
+
 ### Reading renderer
 
 Parses Markdown into a controlled AST, resolves wiki/Markdown links through the index, sanitizes output, and renders only allowed local assets. It never executes raw HTML scripts or remote content.
