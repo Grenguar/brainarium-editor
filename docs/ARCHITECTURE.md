@@ -118,7 +118,7 @@ Uses Node's recursive native watch as the fast path, ignores the derived `.brain
 
 ### Shared core and self-hosted web server
 
-`src/core/` holds the Electron-free vault session (`VaultContext`): the active vault, watcher, review and session stores, graph rebuilds, and change subscriptions. Host integrations such as Trash, clipboard, and external links arrive through a small `PlatformPort`, and `electron` imports are forbidden in `src/core/`, `src/shared/`, and `src/server/`. The Electron main process is an IPC adapter over that core.
+`src/core/` holds the Electron-free vault session (`VaultContext`): the active vault, watcher, review and session stores, graph rebuilds, and change subscriptions. Host integrations such as native dialogs, the Trash, the clipboard, and external links stay in each host adapter, which calls the core for validated vault paths and text. `electron` imports are forbidden in `src/core/`, `src/shared/`, and `src/server/`. The Electron main process is an IPC adapter over that core.
 
 `brainarium-server` ([ADR-007](adr/007-self-hosted-private-web-access.md)) is a second adapter over the same core. It serves the renderer as a web bundle, maps API methods to `POST /api/rpc/<method>`, streams changes as Server-Sent Events, and is reachable only through a loopback-bound private-network proxy. The renderer reads its API from one module that returns either the preload bridge or an HTTP client, and it hides actions the host reports as unavailable.
 

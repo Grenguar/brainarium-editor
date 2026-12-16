@@ -349,6 +349,14 @@ const findPositions = (text: string, query: string): number[] => {
 };
 
 const defaultAppInfo: BrainariumAppInfo = {
+  capabilities: {
+    chooseVault: true,
+    copyPath: true,
+    exportPdf: true,
+    importImage: true,
+    recentVaults: true,
+    trash: true,
+  },
   description: "A local-first editor for the files you already trust.",
   name: "Brainarium",
   version: "",

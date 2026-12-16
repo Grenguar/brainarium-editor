@@ -170,8 +170,24 @@ export type VaultLinkGraph = {
   nodes: Array<Pick<VaultDocument, "relativePath" | "title">>;
 };
 
+/**
+ * Host-integrated actions a given Brainarium host can perform. The desktop app
+ * offers all of them; a self-hosted web server (ADR-007) offers none, because
+ * each one needs a native dialog, the Trash, or the host's own filesystem
+ * paths. The renderer hides what is unavailable rather than emulating it.
+ */
+export type BrainariumCapabilities = {
+  chooseVault: boolean;
+  copyPath: boolean;
+  exportPdf: boolean;
+  importImage: boolean;
+  recentVaults: boolean;
+  trash: boolean;
+};
+
 /** Public application identity exposed through the narrow preload bridge. */
 export type BrainariumAppInfo = {
+  capabilities: BrainariumCapabilities;
   description: string;
   name: string;
   version: string;

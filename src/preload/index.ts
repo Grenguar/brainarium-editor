@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+import type { BrainariumApi, ChooseVaultResult } from "../shared/contracts/api";
 import type {
   BrainariumAppInfo,
   DocumentExportRequest,
@@ -22,10 +23,7 @@ import type {
   VaultSnapshot,
 } from "../shared/contracts/vault";
 
-type ChooseVaultResult =
-  { cancelled: true } | { cancelled: false; snapshot: VaultSnapshot };
-
-contextBridge.exposeInMainWorld("brainarium", {
+const api: BrainariumApi = {
   appInfo: (): Promise<BrainariumAppInfo> => ipcRenderer.invoke("app:info"),
   chooseVault: (): Promise<ChooseVaultResult> =>
     ipcRenderer.invoke("vault:choose"),
@@ -103,34 +101,6 @@ contextBridge.exposeInMainWorld("brainarium", {
     request: DocumentExportRequest,
   ): Promise<DocumentExportResult> =>
     ipcRenderer.invoke("document:exportPdf", request),
-});
-
-export type BrainariumApi = {
-  appInfo(): Promise<BrainariumAppInfo>;
-  chooseVault(): Promise<ChooseVaultResult>;
-  copyDocumentContent(relativePath: string): Promise<void>;
-  copyDocumentPath(relativePath: string): Promise<void>;
-  moveDocumentToTrash(relativePath: string): Promise<DocumentTrashResult>;
-  buildVaultLinkGraph(): Promise<VaultLinkGraph>;
-  listRecentVaults(): Promise<RecentVault[]>;
-  openRecentVault(id: string): Promise<VaultSnapshot>;
-  restoreVaultSession(): Promise<RestoredVaultSession>;
-  pendingDocumentOpen(): Promise<PendingDocumentOpen | undefined>;
-  onDocumentOpened(callback: (opened: PendingDocumentOpen) => void): () => void;
-  saveVaultSession(session: VaultSessionState): Promise<void>;
-  onVaultChanged(callback: (snapshot: VaultSnapshot) => void): () => void;
-  onVaultGraphChanged(callback: (graph: VaultLinkGraph) => void): () => void;
-  openExternalLink(target: string): Promise<void>;
-  readLocalImage(request: VaultImageRequest): Promise<VaultImageContent>;
-  importImage(sourceRelativePath: string): Promise<ImageImportResult>;
-  changeReview(relativePath: string): Promise<MarkdownChangeReview | undefined>;
-  markReviewed(relativePath: string): Promise<DocumentReviewState[]>;
-  searchVault(query: string): Promise<VaultSearchResult[]>;
-  exportDocumentPdf(
-    request: DocumentExportRequest,
-  ): Promise<DocumentExportResult>;
-  markAllReviewed(): Promise<DocumentReviewState[]>;
-  reviewStates(): Promise<DocumentReviewState[]>;
-  readDocument(relativePath: string): Promise<VaultDocumentContent>;
-  saveDocument(input: DocumentSaveInput): Promise<DocumentSaveResult>;
 };
+
+contextBridge.exposeInMainWorld("brainarium", api);
