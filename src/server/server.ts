@@ -14,9 +14,14 @@ import {
   WEB_VAULT_CHANGED_EVENT,
   WEB_VAULTS_PATH,
 } from "../shared/contracts/web";
+import {
+  DESKTOP_CLIENT_HEADER_VALUE,
+  SYNC_VERSION_HEADER,
+} from "../shared/contracts/cloud-sync";
 import { decodeWire, encodeWire } from "../shared/wire";
 import { SERVER_HOST, type ServerConfig } from "./config";
 import { RPC_HANDLERS, webAppInfo, webSnapshot } from "./rpc";
+import { SyncRoutes } from "./sync-routes";
 import {
   VaultNameError,
   VaultNotFoundError,
@@ -184,6 +189,22 @@ export async function startBrainariumServer(
     }
   };
 
+  /**
+   * A state change from the browser (public origin plus the web marker) or
+   * from the desktop app, which sends no Origin and the desktop marker. A
+   * browser always sends Origin on such requests and cannot add the marker
+   * cross-site without a preflight this server never grants.
+   */
+  const requireStateChange = (request: http.IncomingMessage): void => {
+    const client = request.headers[WEB_CLIENT_HEADER];
+    const origin = request.headers.origin;
+    const allowed =
+      origin === undefined
+        ? client === DESKTOP_CLIENT_HEADER_VALUE
+        : origin === config.publicOrigin && client === WEB_CLIENT_HEADER_VALUE;
+    if (!allowed) throw new HttpError(403, "Forbidden.");
+  };
+
   /** A browser `POST`: the public origin plus the client marker header. */
   const requireWebPost = (request: http.IncomingMessage): void => {
     if (request.method !== "POST") throw new HttpError(405, "Use POST.");
@@ -227,7 +248,8 @@ export async function startBrainariumServer(
       send(response, 200, encodeWire({ result: await registry.list() }));
       return;
     }
-    requireWebPost(request);
+    if (request.method !== "POST") throw new HttpError(405, "Use POST.");
+    requireStateChange(request);
     const [name] = await readArgs(request);
     if (typeof name !== "string") throw new HttpError(400, "Name a vault.");
     try {
@@ -301,11 +323,38 @@ export async function startBrainariumServer(
     });
   };
 
-  /** `/api/v/<vault>/rpc/<method>` and `/api/v/<vault>/events`. */
+  const syncRoutes = new SyncRoutes();
+
+  const handleSync = async (
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+    vault: string,
+    action: string,
+    query: URLSearchParams,
+  ): Promise<void> => {
+    if (request.method !== "GET") requireStateChange(request);
+    const root = (await vaultContext(vault)).active?.rootPath;
+    if (!root) throw new HttpError(404, "Not found.");
+    const reply = await syncRoutes.handle(request, root, action, query);
+    if ("bytes" in reply) {
+      response.writeHead(200, {
+        ...baseHeaders,
+        "cache-control": "no-store",
+        "content-type": "application/octet-stream",
+        [SYNC_VERSION_HEADER]: reply.version,
+      });
+      response.end(reply.bytes);
+      return;
+    }
+    send(response, reply.status, encodeWire(reply.json));
+  };
+
+  /** `/api/v/<vault>/rpc/<method>`, `/events`, and `/sync/<action>`. */
   const handleVaultApi = async (
     request: http.IncomingMessage,
     response: http.ServerResponse,
     segments: string[],
+    query: URLSearchParams,
   ): Promise<void> => {
     const [vault, kind, method, ...rest] = segments;
     if (!vault || rest.length > 0) throw new HttpError(404, "Not found.");
@@ -313,6 +362,8 @@ export async function startBrainariumServer(
       await handleRpc(request, response, vault, method);
     } else if (kind === "events" && method === undefined) {
       await handleEvents(request, response, vault);
+    } else if (kind === "sync" && method) {
+      await handleSync(request, response, vault, method, query);
     } else {
       throw new HttpError(404, "Not found.");
     }
@@ -371,7 +422,12 @@ export async function startBrainariumServer(
         } else if (url.pathname === WEB_VAULTS_PATH) {
           await handleVaults(request, response);
         } else if (segments[0] === "api" && segments[1] === "v") {
-          await handleVaultApi(request, response, segments.slice(2));
+          await handleVaultApi(
+            request,
+            response,
+            segments.slice(2),
+            url.searchParams,
+          );
         } else if (segments[0] === "api") {
           throw new HttpError(404, "Not found.");
         } else {

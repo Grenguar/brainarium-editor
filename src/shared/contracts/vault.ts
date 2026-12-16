@@ -178,6 +178,8 @@ export type VaultLinkGraph = {
  */
 export type BrainariumCapabilities = {
   chooseVault: boolean;
+  /** Link the open folder to a cloud vault (desktop, ADR-008). */
+  cloudSync: boolean;
   copyPath: boolean;
   /** Create a new vault by name (cloud vaults, ADR-008). */
   createVault: boolean;

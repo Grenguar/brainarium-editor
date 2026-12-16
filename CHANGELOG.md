@@ -12,6 +12,7 @@ All notable Brainarium changes are documented here, following the structure of [
 - Serve several vaults from one `brainarium-server`: point `BRAINARIUM_VAULTS_ROOT` at a folder, and every folder inside it is a vault you can pick, switch to, or create from the browser. The browser reopens the vault you used last.
 - Reach your vaults from agents on other machines: `brainarium-mcp --http 127.0.0.1:<port>` serves the same tools over streamable HTTP for every vault in a folder, read-write at `/mcp/<vault>` or read-only at `/mcp/ro/<vault>`. Your own devices are recognized through Tailscale; other agents use a scoped token. stdio stays the default.
 - Run your vaults in AWS for about $9 a month: `deploy/aws` keeps every vault in a versioned S3 bucket and serves the web client and the MCP from one Fargate task that only your tailnet can reach. `deploy/docker/compose.yaml` runs the same containers locally.
+- Sync any folder you open in the desktop app with a cloud vault: choose *Sync with cloud…*, point it at your Brainarium server, and pick or create a vault. Edits flow both ways every half minute and shortly after you save; when a file changed on both sides, both texts are kept and the local one is saved as a conflict copy. A deletion only carries over when the other side was unchanged, and the desktop app moves such files to the Trash.
 - Mark conflict copies left by Syncthing (`note.sync-conflict-….md`) in the file tree, and show which device wrote one with a link back to the original. Brainarium never merges or deletes these copies for you.
 
 ### Fixed

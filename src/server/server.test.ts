@@ -450,6 +450,93 @@ describe("brainarium-server with a vaults root", () => {
   }, 10_000);
 });
 
+describe("brainarium-server folder sync API", () => {
+  const syncRequest = (
+    port: number,
+    method: string,
+    requestPath: string,
+    headers: Record<string, string>,
+    body?: string,
+  ) =>
+    request(port, {
+      body,
+      headers: { ...trusted, ...headers },
+      method,
+      path: requestPath,
+    });
+
+  it("accepts the desktop app and rejects forged or unmarked writes", async () => {
+    const { port, root } = await startRootServer({
+      notes: { "note.md": "# Note\n" },
+    });
+    const write = "/api/v/notes/sync/file?path=new.md&base=none";
+
+    const unmarked = await syncRequest(port, "PUT", write, {}, "x");
+    const foreign = await syncRequest(
+      port,
+      "PUT",
+      write,
+      { origin: "https://evil.example", "x-brainarium-client": "desktop" },
+      "x",
+    );
+    const desktop = await syncRequest(
+      port,
+      "PUT",
+      write,
+      { "x-brainarium-client": "desktop" },
+      "# New\n",
+    );
+    const anonymous = await request(port, {
+      headers: { host: trusted.host, "x-brainarium-client": "desktop" },
+      path: "/api/v/notes/sync/manifest",
+    });
+
+    expect(unmarked.status).toBe(403);
+    expect(foreign.status).toBe(403);
+    expect(desktop.status).toBe(200);
+    expect(anonymous.status).toBe(403);
+    const manifest = decodeWire(
+      (await syncRequest(port, "GET", "/api/v/notes/sync/manifest", {})).body,
+    ) as { result: { path: string }[] };
+    expect(manifest.result.map((entry) => entry.path).sort()).toEqual([
+      "new.md",
+      "note.md",
+    ]);
+    expect(root).not.toBe("");
+  });
+
+  it("refuses paths outside the vault and stale bases", async () => {
+    const { port } = await startRootServer({ notes: { "note.md": "# A\n" } });
+    const desktop = { "x-brainarium-client": "desktop" };
+
+    for (const bad of ["../x.md", ".brainarium/graph-v1.json", "a//b.md"]) {
+      const reply = await syncRequest(
+        port,
+        "PUT",
+        `/api/v/notes/sync/file?path=${encodeURIComponent(bad)}&base=none`,
+        desktop,
+        "x",
+      );
+      expect(reply.status).toBe(400);
+    }
+    const stale = await syncRequest(
+      port,
+      "PUT",
+      `/api/v/notes/sync/file?path=note.md&base=${"0".repeat(64)}`,
+      desktop,
+      "# B\n",
+    );
+    expect(stale.status).toBe(409);
+    const missingBase = await syncRequest(
+      port,
+      "DELETE",
+      "/api/v/notes/sync/file?path=note.md",
+      desktop,
+    );
+    expect(missingBase.status).toBe(400);
+  });
+});
+
 describe("readServerConfig", () => {
   const base = {
     BRAINARIUM_ALLOWED_LOGINS: OWNER,

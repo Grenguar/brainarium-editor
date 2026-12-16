@@ -11,7 +11,13 @@ import {
 } from "electron";
 import squirrelStartup from "electron-squirrel-startup";
 
+import { CloudSyncService, deviceIdFor } from "../core/cloud-sync-service";
 import { VaultContext } from "../core/vault-context";
+import {
+  cloudOrigin,
+  type CloudSyncStatus,
+  isCloudLinkRequest,
+} from "../shared/contracts/cloud-sync";
 import { isDocumentExportRequest } from "../shared/contracts/guards";
 import type {
   BrainariumAppInfo,
@@ -27,12 +33,14 @@ declare const MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY: string;
 
 let mainWindow: BrowserWindow | undefined;
 let vaultContext: VaultContext | undefined;
+let cloudSyncService: CloudSyncService | undefined;
 
 const appDescription = "A local-first editor for the files you already trust.";
 
 const appInfo = (): BrainariumAppInfo => ({
   capabilities: {
     chooseVault: true,
+    cloudSync: true,
     copyPath: true,
     createVault: false,
     exportPdf: true,
@@ -80,11 +88,37 @@ const vaults = (): VaultContext => {
     {
       graphChanged: (graph) =>
         mainWindow?.webContents.send("vault:graphChanged", graph),
-      vaultChanged: (snapshot) =>
-        mainWindow?.webContents.send("vault:changed", snapshot),
+      vaultChanged: (snapshot) => {
+        mainWindow?.webContents.send("vault:changed", snapshot);
+        cloudSync().localChanged(snapshot.rootPath);
+      },
     },
   );
   return vaultContext;
+};
+
+/**
+ * Folder sync with cloud vaults (ADR-008). Status reaches the renderer only
+ * for the vault it has open; other linked folders keep syncing quietly.
+ */
+const cloudSync = (): CloudSyncService => {
+  cloudSyncService ??= new CloudSyncService({
+    dataDir: app.getPath("userData"),
+    deviceId: deviceIdFor(app.getPath("userData")),
+    onStatus: (root: string, status: CloudSyncStatus) => {
+      if (root === vaults().active?.rootPath) {
+        mainWindow?.webContents.send("cloudSync:status", status);
+      }
+    },
+    trash: (absolutePath) => shell.trashItem(absolutePath),
+  });
+  return cloudSyncService;
+};
+
+const activeVaultRoot = (): string => {
+  const root = vaults().active?.rootPath;
+  if (!root) throw new Error("Open a vault first.");
+  return root;
 };
 
 const createWindow = (): void => {
@@ -166,6 +200,29 @@ ipcMain.handle(
 );
 
 ipcMain.handle("app:info", (): BrainariumAppInfo => appInfo());
+
+ipcMain.handle("cloudSync:status", () =>
+  cloudSync().status(vaults().active?.rootPath),
+);
+
+ipcMain.handle("cloudSync:listVaults", (_event, origin: unknown) => {
+  const valid = cloudOrigin(origin);
+  if (!valid) throw new Error("That server address is not allowed.");
+  return cloudSync().listVaults(valid);
+});
+
+ipcMain.handle("cloudSync:link", (_event, request: unknown) => {
+  if (!isCloudLinkRequest(request)) {
+    throw new Error("Choose a server address and a cloud vault name.");
+  }
+  return cloudSync().link(activeVaultRoot(), request);
+});
+
+ipcMain.handle("cloudSync:unlink", () => cloudSync().unlink(activeVaultRoot()));
+
+ipcMain.handle("cloudSync:syncNow", () =>
+  cloudSync().syncNow(activeVaultRoot()),
+);
 
 ipcMain.handle("vault:restoreSession", () => vaults().restoreSession());
 
@@ -311,6 +368,7 @@ app.whenReady().then(() => {
     version: `v${app.getVersion()}`,
   });
   vaults();
+  void cloudSync().start();
   createWindow();
 
   app.on("activate", () => {
@@ -327,5 +385,6 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  cloudSyncService?.stop();
   vaultContext?.close();
 });

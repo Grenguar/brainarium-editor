@@ -2,6 +2,10 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import type { BrainariumApi, ChooseVaultResult } from "../shared/contracts/api";
 import type {
+  CloudLinkRequest,
+  CloudSyncStatus,
+} from "../shared/contracts/cloud-sync";
+import type {
   BrainariumAppInfo,
   DocumentExportRequest,
   DocumentExportResult,
@@ -27,6 +31,26 @@ const api: BrainariumApi = {
   appInfo: (): Promise<BrainariumAppInfo> => ipcRenderer.invoke("app:info"),
   chooseVault: (): Promise<ChooseVaultResult> =>
     ipcRenderer.invoke("vault:choose"),
+  cloudSyncStatus: (): Promise<CloudSyncStatus> =>
+    ipcRenderer.invoke("cloudSync:status"),
+  listCloudVaults: (origin: string): Promise<RecentVault[]> =>
+    ipcRenderer.invoke("cloudSync:listVaults", origin),
+  linkCloudVault: (request: CloudLinkRequest): Promise<CloudSyncStatus> =>
+    ipcRenderer.invoke("cloudSync:link", request),
+  unlinkCloudVault: (): Promise<CloudSyncStatus> =>
+    ipcRenderer.invoke("cloudSync:unlink"),
+  syncCloudVaultNow: (): Promise<CloudSyncStatus> =>
+    ipcRenderer.invoke("cloudSync:syncNow"),
+  onCloudSyncStatus: (
+    callback: (status: CloudSyncStatus) => void,
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      status: CloudSyncStatus,
+    ) => callback(status);
+    ipcRenderer.on("cloudSync:status", listener);
+    return () => ipcRenderer.removeListener("cloudSync:status", listener);
+  },
   createVault: (): Promise<VaultSnapshot> =>
     Promise.reject(
       new Error("Creating a cloud vault is not available in the desktop app."),

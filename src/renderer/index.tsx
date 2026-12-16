@@ -26,6 +26,7 @@ import { CsvPreview } from "./csv-preview";
 import { changedCounts } from "./changed-counts";
 import { ChangeReviewPanel } from "./change-review-panel";
 import { ChangesView } from "./changes-view";
+import { CloudSyncPanel } from "./cloud-sync-panel";
 import { DocumentConflictPanel } from "./document-conflict-panel";
 import {
   documentSessionReducer,
@@ -1889,6 +1890,12 @@ const App = (): React.JSX.Element => {
                 </button>
               )}
             </nav>
+            {can.cloudSync && snapshot && (
+              <CloudSyncPanel
+                folderName={snapshot.tree.name}
+                vaultKey={snapshot.rootPath}
+              />
+            )}
             {can.recentVaults && recentVaults.length > 0 && (
               <nav className="recent-vaults" aria-label="Recent vaults">
                 <button
