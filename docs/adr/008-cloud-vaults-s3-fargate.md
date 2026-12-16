@@ -17,7 +17,7 @@ Amazon S3 Files (GA 2026) exposes a versioned S3 bucket as an NFSv4.1 file syste
 ## Decision
 
 - **Storage.** One versioned, encrypted S3 bucket per installation, mounted at `/data` through S3 Files. Each non-hidden directory under `/data/vaults/` is one vault. Server application state lives under `/data/state/`, outside every vault. Nothing outside the stack writes the bucket directly.
-- **Compute.** One ECS Fargate service with exactly one task on Graviton Spot, preferring Spot and falling back to on-demand. The task runs three containers:
+- **Compute.** One ECS Fargate service with exactly one task on Graviton, on Spot by default and on demand when a parameter says so. The task runs three containers:
   - `tailscale`, a userspace-mode node tagged `tag:brainarium` that terminates HTTPS with `tailscale serve`;
   - `web`, the `brainarium-server` from ADR-007;
   - `mcp`, `brainarium-mcp` with a streamable HTTP transport.

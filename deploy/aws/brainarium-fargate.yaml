@@ -1,0 +1,488 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Brainarium cloud vaults (ADR-008): one versioned S3 bucket mounted through
+  S3 Files, served by a single tailnet-only Fargate task (tailscale, web, mcp).
+  Nothing is reachable from the internet: the task has no inbound rules and no
+  load balancer.
+
+Parameters:
+  ImageTag:
+    Type: String
+    Description: Tag of the brainarium-web and brainarium-mcp images in this stack's ECR repositories.
+  TailscaleImage:
+    Type: String
+    Default: tailscale/tailscale:stable
+    Description: Pin a digest (tailscale/tailscale@sha256:...) for repeatable deploys.
+  DesiredCount:
+    Type: Number
+    Default: 1
+    AllowedValues: [0, 1]
+    Description: 0 stops the task (the bucket and its vaults stay). Never more than 1; see the service.
+  CapacityProvider:
+    Type: String
+    Default: FARGATE_SPOT
+    AllowedValues: [FARGATE_SPOT, FARGATE]
+    Description: Spot is about 70% cheaper; an interruption costs a minute or two of downtime.
+  Hostname:
+    Type: String
+    Default: brainarium
+    Description: The tailnet machine name, so the app is at https://<Hostname>.<TailnetDomain>.
+  TailnetDomain:
+    Type: String
+    Default: magpie-stairs.ts.net
+  AllowedLogins:
+    Type: String
+    Default: Grenguar@github
+    Description: Comma-separated Tailscale logins that may use the web client, sync, and MCP.
+  TailscaleAuthKeyParameter:
+    Type: String
+    Default: /brainarium/ts_authkey
+    Description: SSM SecureString holding an OAuth client secret, suffixed ?ephemeral=false&preauthorized=true.
+  McpTokensParameter:
+    Type: String
+    Default: /brainarium/mcp_tokens
+    Description: SSM SecureString with the MCP token grants as JSON (hashes only; "[]" for none).
+
+Resources:
+  # ---- Network: public subnets without a NAT gateway. The task's public IPv4
+  # is for outbound traffic (Tailscale, ECR, AWS APIs); nothing may connect in.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.47.0.0/24
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Name, Value: brainarium }]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: brainarium }]
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.47.0.0/26
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags: [{ Key: Name, Value: brainarium-a }]
+
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.47.0.64/26
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      Tags: [{ Key: Name, Value: brainarium-b }]
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: brainarium }]
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetA
+      RouteTableId: !Ref RouteTable
+
+  SubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetB
+      RouteTableId: !Ref RouteTable
+
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Brainarium task - no inbound; Tailscale is the only way in
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+
+  MountTargetSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Brainarium S3 Files mount targets - NFS from the task only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 2049
+          ToPort: 2049
+          SourceSecurityGroupId: !Ref TaskSecurityGroup
+
+  # ---- Storage: the bucket is the durable copy of every vault.
+  VaultBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub brainarium-vaults-${AWS::AccountId}-${AWS::Region}
+      VersioningConfiguration: { Status: Enabled }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: keep-old-versions-90-days
+            Status: Enabled
+            NoncurrentVersionExpiration: { NoncurrentDays: 90 }
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+      Tags: [{ Key: Project, Value: brainarium }]
+
+  VaultBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref VaultBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt VaultBucket.Arn
+              - !Sub ${VaultBucket.Arn}/*
+            Condition:
+              Bool: { aws:SecureTransport: "false" }
+
+  # S3 Files assumes this role to keep the file system and the bucket in sync.
+  # It may delete current objects (leaving a version) but is deliberately not
+  # given s3:DeleteObjectVersion, so no role in this stack can erase history.
+  S3FilesRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: elasticfilesystem.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:s3files:${AWS::Region}:${AWS::AccountId}:file-system/*
+      Policies:
+        - PolicyName: sync-bucket
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:ListBucketVersions]
+                Resource: !GetAtt VaultBucket.Arn
+              - Effect: Allow
+                Action:
+                  - s3:AbortMultipartUpload
+                  - s3:DeleteObject
+                  - s3:DeleteObjectTagging
+                  - s3:GetObject*
+                  - s3:ListMultipartUploadParts
+                  - s3:PutObject*
+                Resource: !Sub ${VaultBucket.Arn}/*
+              - Effect: Allow
+                Action:
+                  - events:DeleteRule
+                  - events:DisableRule
+                  - events:EnableRule
+                  - events:PutRule
+                  - events:PutTargets
+                  - events:RemoveTargets
+                Resource: !Sub arn:${AWS::Partition}:events:*:*:rule/DO-NOT-DELETE-S3-Files*
+                Condition:
+                  StringEquals: { events:ManagedBy: elasticfilesystem.amazonaws.com }
+              - Effect: Allow
+                Action:
+                  - events:DescribeRule
+                  - events:ListRuleNamesByTarget
+                  - events:ListRules
+                  - events:ListTargetsByRule
+                Resource: !Sub arn:${AWS::Partition}:events:*:*:rule/*
+
+  FileSystem:
+    Type: AWS::S3Files::FileSystem
+    DependsOn: VaultBucketPolicy
+    Properties:
+      Bucket: !GetAtt VaultBucket.Arn
+      RoleArn: !GetAtt S3FilesRole.Arn
+      AcceptBucketWarning: true
+      Tags: [{ Key: Project, Value: brainarium }]
+
+  MountTargetA:
+    Type: AWS::S3Files::MountTarget
+    Properties:
+      FileSystemId: !GetAtt FileSystem.FileSystemId
+      SubnetId: !Ref SubnetA
+      SecurityGroups: [!Ref MountTargetSecurityGroup]
+
+  MountTargetB:
+    Type: AWS::S3Files::MountTarget
+    Properties:
+      FileSystemId: !GetAtt FileSystem.FileSystemId
+      SubnetId: !Ref SubnetB
+      SecurityGroups: [!Ref MountTargetSecurityGroup]
+
+  # Every file operation runs as root through this access point, whatever the
+  # container's own user. Objects uploaded straight to S3 arrive as root:root
+  # 0644 (S3 Files' default), so the apps can still edit them.
+  AccessPoint:
+    Type: AWS::S3Files::AccessPoint
+    Properties:
+      FileSystemId: !GetAtt FileSystem.FileSystemId
+      PosixUser: { Uid: 0, Gid: 0 }
+      RootDirectory: { Path: / }
+
+  # ---- Images and logs.
+  WebRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: brainarium-web
+      EmptyOnDelete: true
+      ImageScanningConfiguration: { ScanOnPush: true }
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"keep 10","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+
+  McpRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: brainarium-mcp
+      EmptyOnDelete: true
+      ImageScanningConfiguration: { ScanOnPush: true }
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"keep 10","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/brainarium
+      RetentionInDays: 14
+
+  # ---- Roles.
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: read-secrets
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TailscaleAuthKeyParameter}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${McpTokensParameter}
+
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*
+      Policies:
+        - PolicyName: brainarium-task
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: MountTheVaults
+                Effect: Allow
+                Action: [s3files:ClientMount, s3files:ClientWrite, s3files:ClientRootAccess]
+                Resource: !GetAtt FileSystem.FileSystemArn
+              - Sid: DirectReadsForLargeFiles
+                Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource: !Sub ${VaultBucket.Arn}/*
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt VaultBucket.Arn
+              - Sid: TailscaleNodeState
+                Effect: Allow
+                Action: [ssm:GetParameter, ssm:PutParameter]
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/brainarium/tailscale/state
+              - Sid: EcsExecBreakGlass
+                Effect: Allow
+                Action:
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Resource: "*"
+
+  # ---- Compute.
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: brainarium
+      CapacityProviders: [FARGATE, FARGATE_SPOT]
+      ClusterSettings: [{ Name: containerInsights, Value: disabled }]
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: brainarium
+      Cpu: "512"
+      Memory: "1024"
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      RuntimePlatform: { CpuArchitecture: ARM64, OperatingSystemFamily: LINUX }
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      Volumes:
+        - Name: data
+          S3FilesVolumeConfiguration:
+            FileSystemArn: !GetAtt FileSystem.FileSystemArn
+            AccessPointArn: !GetAtt AccessPoint.AccessPointArn
+      ContainerDefinitions:
+        # Joins the tailnet as tag:brainarium and terminates HTTPS. Its node
+        # state lives in SSM, so the machine name and certificate survive
+        # task replacement.
+        - Name: tailscale
+          Image: !Ref TailscaleImage
+          Essential: true
+          MemoryReservation: 64
+          EntryPoint: [/bin/sh, -c]
+          Command:
+            - printf '%s' "$SERVE_JSON" > /tmp/serve.json && exec /usr/local/bin/containerboot
+          Environment:
+            - { Name: TS_USERSPACE, Value: "true" }
+            - { Name: TS_HOSTNAME, Value: !Ref Hostname }
+            - { Name: TS_AUTH_ONCE, Value: "true" }
+            - { Name: TS_EXTRA_ARGS, Value: --advertise-tags=tag:brainarium }
+            - Name: TS_TAILSCALED_EXTRA_ARGS
+              Value: !Sub --state=arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/brainarium/tailscale/state
+            - { Name: TS_SERVE_CONFIG, Value: /tmp/serve.json }
+            - Name: SERVE_JSON
+              Value: >-
+                {"TCP":{"443":{"HTTPS":true}},"Web":{"${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:4477"},"/mcp/":{"Proxy":"http://127.0.0.1:4480/mcp/"}}}}}
+          Secrets:
+            - Name: TS_AUTHKEY
+              ValueFrom: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TailscaleAuthKeyParameter}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: tailscale
+
+        - Name: web
+          Image: !Sub ${WebRepository.RepositoryUri}:${ImageTag}
+          Essential: true
+          MemoryReservation: 384
+          ReadonlyRootFilesystem: true
+          LinuxParameters:
+            InitProcessEnabled: true
+            Capabilities: { Drop: [ALL] }
+          MountPoints:
+            - { SourceVolume: data, ContainerPath: /data }
+          Environment:
+            - { Name: BRAINARIUM_ALLOWED_LOGINS, Value: !Ref AllowedLogins }
+            - { Name: BRAINARIUM_PUBLIC_ORIGIN, Value: !Sub "https://${Hostname}.${TailnetDomain}" }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: web
+
+        - Name: mcp
+          Image: !Sub ${McpRepository.RepositoryUri}:${ImageTag}
+          Essential: true
+          MemoryReservation: 64
+          ReadonlyRootFilesystem: true
+          LinuxParameters:
+            InitProcessEnabled: true
+            Capabilities: { Drop: [ALL] }
+          MountPoints:
+            - { SourceVolume: data, ContainerPath: /data }
+          Environment:
+            - { Name: BRAINARIUM_ALLOWED_LOGINS, Value: !Ref AllowedLogins }
+            - { Name: BRAINARIUM_PUBLIC_HOST, Value: !Sub "${Hostname}.${TailnetDomain}" }
+          Secrets:
+            - Name: BRAINARIUM_MCP_TOKENS
+              ValueFrom: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${McpTokensParameter}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: mcp
+
+  # Exactly one task, and never two at once: both would claim the same
+  # Tailscale node, and the vaults have a single writer per container type.
+  Service:
+    Type: AWS::ECS::Service
+    DependsOn: [MountTargetA, MountTargetB]
+    Properties:
+      ServiceName: brainarium
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref TaskDefinition
+      DesiredCount: !Ref DesiredCount
+      CapacityProviderStrategy:
+        - { CapacityProvider: !Ref CapacityProvider, Weight: 1 }
+      DeploymentConfiguration:
+        MaximumPercent: 100
+        MinimumHealthyPercent: 0
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true }
+      EnableExecuteCommand: true
+      PropagateTags: SERVICE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: [!Ref SubnetA, !Ref SubnetB]
+          SecurityGroups: [!Ref TaskSecurityGroup]
+      Tags: [{ Key: Project, Value: brainarium }]
+
+Outputs:
+  Url:
+    Value: !Sub https://${Hostname}.${TailnetDomain}
+  McpUrl:
+    Value: !Sub https://${Hostname}.${TailnetDomain}/mcp/<vault>
+  BucketName:
+    Value: !Ref VaultBucket
+  FileSystemArn:
+    Value: !GetAtt FileSystem.FileSystemArn
+  WebRepositoryUri:
+    Value: !GetAtt WebRepository.RepositoryUri
+  McpRepositoryUri:
+    Value: !GetAtt McpRepository.RepositoryUri
+  Cluster:
+    Value: !Ref Cluster
+  Service:
+    Value: !GetAtt Service.Name

@@ -1,0 +1,14 @@
+// Merge into the tailnet policy (admin console → Access controls).
+// tag:brainarium is the Fargate task; tag:hermes already exists for the
+// Hermes host. Nothing else in the tailnet can reach the task.
+{
+  "tagOwners": {
+    "tag:brainarium": ["autogroup:admin"],
+  },
+  "grants": [
+    // Your own devices: web client, desktop sync, and MCP (identified by login).
+    { "src": ["autogroup:owner"], "dst": ["tag:brainarium"], "ip": ["tcp:443"] },
+    // The Hermes agent host: MCP only, with its bearer token.
+    { "src": ["tag:hermes"], "dst": ["tag:brainarium"], "ip": ["tcp:443"] },
+  ],
+}
