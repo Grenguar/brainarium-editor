@@ -1043,6 +1043,33 @@ const App = (): React.JSX.Element => {
     }
   };
 
+  const createVault = async (): Promise<void> => {
+    if (!confirmLeaveDocument()) return;
+    const name = window.prompt("Name the new vault folder")?.trim();
+    if (!name) return;
+    setIsChoosing(true);
+    setError(undefined);
+    try {
+      setSnapshot(await api.createVault(name));
+      dispatchSession({ type: "clear" });
+      setCopied(false);
+      setFindQuery("");
+      setLinkGraph(undefined);
+      setWorkspaceView("document");
+      setIsComparing(false);
+      setIsConfirmingReload(false);
+      await refreshRecents();
+    } catch (createError) {
+      setError(
+        createError instanceof Error
+          ? createError.message
+          : "Brainarium could not create that vault.",
+      );
+    } finally {
+      setIsChoosing(false);
+    }
+  };
+
   const openRecentVault = async (id: string): Promise<void> => {
     if (!confirmLeaveDocument()) return;
     setError(undefined);
@@ -1849,17 +1876,29 @@ const App = (): React.JSX.Element => {
                   {isChoosing ? "Opening vault…" : "Open another vault"}
                 </button>
               )}
+              {can.createVault && (
+                <button
+                  className="library-vault-switch"
+                  disabled={isChoosing}
+                  title="Create a new vault"
+                  type="button"
+                  onClick={() => void createVault()}
+                >
+                  <Icon name="files" />
+                  {isChoosing ? "Creating vault…" : "New vault"}
+                </button>
+              )}
             </nav>
             {can.recentVaults && recentVaults.length > 0 && (
               <nav className="recent-vaults" aria-label="Recent vaults">
                 <button
                   aria-expanded={isRecentVaultsOpen}
                   className="recent-vaults-toggle"
-                  title="Show recent vaults"
+                  title={can.chooseVault ? "Show recent vaults" : "Show vaults"}
                   type="button"
                   onClick={() => setIsRecentVaultsOpen((current) => !current)}
                 >
-                  <span>RECENT VAULTS</span>
+                  <span>{can.chooseVault ? "RECENT VAULTS" : "VAULTS"}</span>
                   <span aria-hidden="true">
                     {isRecentVaultsOpen ? "⌄" : "›"}
                   </span>
@@ -2734,8 +2773,20 @@ const App = (): React.JSX.Element => {
         >
           {isChoosing ? "Opening folder picker…" : "Open a vault"}
         </button>
+      ) : can.createVault ? (
+        <button
+          className="primary-action"
+          type="button"
+          onClick={() => void createVault()}
+          disabled={isChoosing}
+        >
+          {isChoosing ? "Creating vault…" : "New vault"}
+        </button>
       ) : (
-        !error && <p className="welcome-note">Connecting to your vault…</p>
+        !error &&
+        recentVaults.length === 0 && (
+          <p className="welcome-note">Connecting to your vault…</p>
+        )
       )}
       {error && (
         <p className="error" role="alert">
@@ -2747,7 +2798,9 @@ const App = (): React.JSX.Element => {
       </p>
       {can.recentVaults && recentVaults.length > 0 && (
         <nav className="recent-vaults" aria-label="Recent vaults">
-          <p className="section-label">RECENT VAULTS</p>
+          <p className="section-label">
+            {can.chooseVault ? "RECENT VAULTS" : "VAULTS"}
+          </p>
           {recentVaults.map((recent) => (
             <button
               key={recent.id}

@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import type { VaultContext } from "../core/vault-context";
 import type { WebRpcMethod } from "../shared/contracts/web";
 import type {
@@ -12,21 +10,22 @@ declare const BRAINARIUM_VERSION: string | undefined;
 
 /**
  * The web client never learns where the vault lives on the host. The
- * renderer uses `rootPath` only to tell one vault from another, so an opaque
- * stable id serves it equally well.
+ * renderer uses `rootPath` only to tell one vault from another, so the
+ * vault's listed name serves it equally well.
  */
-export const webSnapshot = (snapshot: VaultSnapshot): VaultSnapshot => ({
-  ...snapshot,
-  rootPath: `vault-${createHash("sha256").update(snapshot.rootPath).digest("hex").slice(0, 16)}`,
-});
+export const webSnapshot = (
+  snapshot: VaultSnapshot,
+  vault: string,
+): VaultSnapshot => ({ ...snapshot, rootPath: `vault:${vault}` });
 
-const webAppInfo = (): BrainariumAppInfo => ({
+export const webAppInfo = (canCreateVault: boolean): BrainariumAppInfo => ({
   capabilities: {
     chooseVault: false,
     copyPath: false,
+    createVault: canCreateVault,
     exportPdf: false,
     importImage: false,
-    recentVaults: false,
+    recentVaults: true,
     trash: false,
   },
   description: "A local-first editor for the files you already trust.",
@@ -40,7 +39,11 @@ const activeSnapshot = (vaults: VaultContext): VaultSnapshot => {
   return snapshot;
 };
 
-type Handler = (vaults: VaultContext, args: unknown[]) => Promise<unknown>;
+type Handler = (
+  vaults: VaultContext,
+  args: unknown[],
+  vault: string,
+) => Promise<unknown>;
 
 /**
  * Every method the web client may call, each validated by `VaultContext`
@@ -48,18 +51,21 @@ type Handler = (vaults: VaultContext, args: unknown[]) => Promise<unknown>;
  * on purpose: the server reports them as unavailable and answers 501.
  */
 export const RPC_HANDLERS: Record<WebRpcMethod, Handler> = {
-  appInfo: async () => webAppInfo(),
   buildVaultLinkGraph: (vaults) => vaults.linkGraph(),
   changeReview: (vaults, [relativePath]) => vaults.changeReview(relativePath),
   markAllReviewed: (vaults) => vaults.markAllReviewed(),
   markReviewed: (vaults, [relativePath]) => vaults.markReviewed(relativePath),
   readDocument: (vaults, [relativePath]) => vaults.readDocument(relativePath),
   readLocalImage: (vaults, [request]) => vaults.readLocalImage(request),
-  restoreVaultSession: async (vaults): Promise<RestoredVaultSession> => {
+  restoreVaultSession: async (
+    vaults,
+    _args,
+    vault,
+  ): Promise<RestoredVaultSession> => {
     const snapshot = activeSnapshot(vaults);
     return {
       ...(await vaults.restoredState(snapshot)),
-      snapshot: webSnapshot(snapshot),
+      snapshot: webSnapshot(snapshot, vault),
     };
   },
   reviewStates: (vaults) => vaults.reviewStates(),

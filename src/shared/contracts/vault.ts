@@ -179,6 +179,8 @@ export type VaultLinkGraph = {
 export type BrainariumCapabilities = {
   chooseVault: boolean;
   copyPath: boolean;
+  /** Create a new vault by name (cloud vaults, ADR-008). */
+  createVault: boolean;
   exportPdf: boolean;
   importImage: boolean;
   recentVaults: boolean;

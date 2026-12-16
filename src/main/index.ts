@@ -34,6 +34,7 @@ const appInfo = (): BrainariumAppInfo => ({
   capabilities: {
     chooseVault: true,
     copyPath: true,
+    createVault: false,
     exportPdf: true,
     importImage: true,
     recentVaults: true,

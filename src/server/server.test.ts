@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { VaultDocumentContent } from "../shared/contracts/vault";
 import { decodeWire, encodeWire } from "../shared/wire";
-import { readServerConfig, ServerConfigError } from "./config";
+import {
+  readServerConfig,
+  type ServerConfig,
+  ServerConfigError,
+} from "./config";
 import {
   type BrainariumServer,
   IDENTITY_HEADER,
@@ -18,6 +22,8 @@ const OWNER = "owner@example.com";
 
 const temporaryRoots: string[] = [];
 const servers: BrainariumServer[] = [];
+/** The vault each test server's `rpc` calls address, by port. */
+const defaultVaults = new Map<number, string>();
 
 async function temporaryDirectory(prefix: string): Promise<string> {
   const directory = await mkdtemp(path.join(os.tmpdir(), prefix));
@@ -25,31 +31,62 @@ async function temporaryDirectory(prefix: string): Promise<string> {
   return directory;
 }
 
-async function startServer(files: Record<string, string>): Promise<{
-  port: number;
-  vault: string;
-}> {
-  const vault = await temporaryDirectory("brainarium-server-vault-");
-  const dataDir = await temporaryDirectory("brainarium-server-data-");
+async function writeFiles(
+  directory: string,
+  files: Record<string, string>,
+): Promise<void> {
+  for (const [name, text] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(directory, name)), { recursive: true });
+    await writeFile(path.join(directory, name), text);
+  }
+}
+
+async function launch(
+  vaults: ServerConfig["vaults"],
+  dataDir: string,
+): Promise<number> {
   const webRoot = await temporaryDirectory("brainarium-server-web-");
   await writeFile(path.join(webRoot, "index.html"), "<!doctype html>app");
   await writeFile(path.join(webRoot, "main.js"), "console.log(1);");
   await writeFile(path.join(dataDir, "secret.json"), "{}");
-  for (const [name, text] of Object.entries(files)) {
-    await mkdir(path.dirname(path.join(vault, name)), { recursive: true });
-    await writeFile(path.join(vault, name), text);
-  }
   const server = await startBrainariumServer({
     allowedLogins: new Set([OWNER]),
     dataDir,
     indexerBin: path.join(dataDir, "missing-indexer"),
     port: 0,
     publicOrigin: ORIGIN,
-    vaultPath: vault,
+    vaults,
     webRoot,
   });
   servers.push(server);
-  return { port: server.port, vault };
+  return server.port;
+}
+
+/** One fixed vault (ADR-007). */
+async function startServer(files: Record<string, string>): Promise<{
+  port: number;
+  vault: string;
+}> {
+  const vault = await temporaryDirectory("brainarium-server-vault-");
+  const dataDir = await temporaryDirectory("brainarium-server-data-");
+  await writeFiles(vault, files);
+  const port = await launch({ kind: "single", vaultPath: vault }, dataDir);
+  defaultVaults.set(port, path.basename(vault));
+  return { port, vault };
+}
+
+/** A root of vaults (ADR-008), one directory per entry. */
+async function startRootServer(
+  vaults: Record<string, Record<string, string>>,
+): Promise<{ port: number; root: string }> {
+  const root = await temporaryDirectory("brainarium-server-root-");
+  const dataDir = await temporaryDirectory("brainarium-server-data-");
+  for (const [name, files] of Object.entries(vaults)) {
+    await mkdir(path.join(root, name));
+    await writeFiles(path.join(root, name), files);
+  }
+  const port = await launch({ kind: "root", root }, dataDir);
+  return { port, root };
 }
 
 type Reply = {
@@ -99,7 +136,7 @@ const trusted = {
   [IDENTITY_HEADER]: OWNER,
 };
 
-const rpc = (port: number, method: string, args: unknown[] = []) =>
+const webPost = (port: number, requestPath: string, args: unknown[]) =>
   request(port, {
     body: encodeWire({ args }),
     headers: {
@@ -109,11 +146,62 @@ const rpc = (port: number, method: string, args: unknown[] = []) =>
       "x-brainarium-client": "web",
     },
     method: "POST",
-    path: `/api/rpc/${method}`,
+    path: requestPath,
   });
+
+const rpc = (
+  port: number,
+  method: string,
+  args: unknown[] = [],
+  vault = defaultVaults.get(port) ?? "",
+) => webPost(port, `/api/v/${encodeURIComponent(vault)}/rpc/${method}`, args);
+
+const appInfo = (port: number) => webPost(port, "/api/rpc/appInfo", []);
+
+const listVaults = async (port: number): Promise<string[]> => {
+  const reply = await request(port, { headers: trusted, path: "/api/vaults" });
+  return (decodeWire(reply.body) as { result: { name: string }[] }).result.map(
+    (vault) => vault.name,
+  );
+};
+
+function collectEvents(
+  port: number,
+  vault: string,
+): { stop(): string; until(text: string): Promise<void> } {
+  let received = "";
+  const waiters: Array<{ resolve(): void; text: string }> = [];
+  const stream = http.get({
+    headers: trusted,
+    host: "127.0.0.1",
+    path: `/api/v/${encodeURIComponent(vault)}/events`,
+    port,
+  });
+  stream.on("response", (response) => {
+    response.setEncoding("utf8");
+    response.on("data", (chunk: string) => {
+      received += chunk;
+      for (const waiter of waiters) {
+        if (received.includes(waiter.text)) waiter.resolve();
+      }
+    });
+  });
+  return {
+    stop: () => {
+      stream.destroy();
+      return received;
+    },
+    until: (text) =>
+      new Promise((resolve) => {
+        if (received.includes(text)) resolve();
+        else waiters.push({ resolve, text });
+      }),
+  };
+}
 
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.close()));
+  defaultVaults.clear();
   await Promise.all(
     temporaryRoots
       .splice(0)
@@ -167,13 +255,13 @@ describe("brainarium-server", () => {
         "x-brainarium-client": "web",
       },
       method: "POST",
-      path: "/api/rpc/readDocument",
+      path: `/api/v/${defaultVaults.get(port)}/rpc/readDocument`,
     });
     const unmarked = await request(port, {
       body,
       headers: { ...trusted, origin: ORIGIN },
       method: "POST",
-      path: "/api/rpc/readDocument",
+      path: `/api/v/${defaultVaults.get(port)}/rpc/readDocument`,
     });
 
     expect(foreign.status).toBe(403);
@@ -231,10 +319,12 @@ describe("brainarium-server", () => {
       501,
     );
     expect((await rpc(port, "chooseVault")).status).toBe(501);
-    const info = decodeWire((await rpc(port, "appInfo")).body) as {
+    const info = decodeWire((await appInfo(port)).body) as {
       result: { capabilities: Record<string, boolean> };
     };
-    expect(Object.values(info.result.capabilities)).not.toContain(true);
+    const { recentVaults, ...hostOnly } = info.result.capabilities;
+    expect(recentVaults).toBe(true);
+    expect(Object.values(hostOnly)).not.toContain(true);
   });
 
   it("serves only the web bundle and falls back to the app", async () => {
@@ -258,31 +348,105 @@ describe("brainarium-server", () => {
   it("streams the snapshot on connect and again after an external edit", async () => {
     const { port, vault } = await startServer({ "note.md": "# Note\n" });
 
-    const events: string[] = [];
-    const stream = http.get({
-      headers: trusted,
-      host: "127.0.0.1",
-      path: "/api/events",
-      port,
-    });
-    const seen = new Promise<void>((resolve) => {
-      stream.on("response", (response) => {
-        response.setEncoding("utf8");
-        response.on("data", (chunk: string) => {
-          events.push(chunk);
-          if (events.join("").includes("added.md")) resolve();
-        });
-      });
-    });
-
+    const events = collectEvents(port, defaultVaults.get(port) ?? "");
     await new Promise((resolve) => setTimeout(resolve, 100));
     await writeFile(path.join(vault, "added.md"), "# Added\n");
-    await seen;
-    stream.destroy();
+    await events.until("added.md");
 
-    const text = events.join("");
+    const text = events.stop();
     expect(text.startsWith("event: vault-changed\n")).toBe(true);
     expect(text).not.toContain(vault);
+  }, 10_000);
+});
+
+describe("brainarium-server with a vaults root", () => {
+  it("lists visible directories only and keeps vaults apart", async () => {
+    const { port, root } = await startRootServer({
+      ".hidden": { "secret.md": "# Hidden\n" },
+      notes: { "note.md": "# Notes\n" },
+      work: { "plan.md": "# Work\n" },
+    });
+    await writeFile(path.join(root, "loose.md"), "# Loose\n");
+    await symlink(path.join(root, "notes"), path.join(root, "linked"));
+
+    expect(await listVaults(port)).toEqual(["notes", "work"]);
+    expect((await rpc(port, "readDocument", ["note.md"], "notes")).status).toBe(
+      200,
+    );
+    const crossed = await rpc(port, "readDocument", ["note.md"], "work");
+    expect(crossed.status).toBe(422);
+    expect(crossed.body).not.toContain(root);
+  });
+
+  it("answers unlisted, hidden, linked, or escaping vault names with 404", async () => {
+    const { port, root } = await startRootServer({
+      ".hidden": { "secret.md": "# Hidden\n" },
+      notes: { "note.md": "# Notes\n" },
+    });
+    await symlink(path.join(root, "notes"), path.join(root, "linked"));
+
+    for (const vault of ["missing", ".hidden", "linked", "..", "notes/.."]) {
+      const reply = await rpc(port, "restoreVaultSession", [], vault);
+      expect(reply.status).toBe(404);
+      expect(reply.body).not.toContain(root);
+    }
+  });
+
+  it("creates a vault only under a valid, unused name", async () => {
+    const { port, root } = await startRootServer({ notes: {} });
+    const create = (name: unknown) => webPost(port, "/api/vaults", [name]);
+
+    expect((await create("Journal")).status).toBe(200);
+    for (const name of [
+      "../outside",
+      ".hidden",
+      "a/b",
+      "",
+      " pad",
+      "notes",
+      7,
+    ]) {
+      expect((await create(name)).status).toBe(400);
+    }
+    const foreign = await request(port, {
+      body: encodeWire({ args: ["Other"] }),
+      headers: { ...trusted, origin: "https://evil.example" },
+      method: "POST",
+      path: "/api/vaults",
+    });
+    expect(foreign.status).toBe(403);
+    expect(await listVaults(port)).toEqual(["Journal", "notes"]);
+    expect((await rpc(port, "restoreVaultSession", [], "Journal")).status).toBe(
+      200,
+    );
+    const info = decodeWire((await appInfo(port)).body) as {
+      result: { capabilities: { createVault: boolean } };
+    };
+    expect(info.result.capabilities.createVault).toBe(true);
+    expect(root).not.toBe("");
+  });
+
+  it("refuses to create vaults when serving one fixed vault", async () => {
+    const { port } = await startServer({ "note.md": "# Note\n" });
+
+    expect((await webPost(port, "/api/vaults", ["Other"])).status).toBe(400);
+  });
+
+  it("streams each vault's changes only to its own subscribers", async () => {
+    const { port, root } = await startRootServer({
+      notes: { "note.md": "# Notes\n" },
+      work: { "plan.md": "# Work\n" },
+    });
+    const notes = collectEvents(port, "notes");
+    const work = collectEvents(port, "work");
+    await Promise.all([notes.until("note.md"), work.until("plan.md")]);
+
+    await writeFile(path.join(root, "notes", "added.md"), "# Added\n");
+    await notes.until("added.md");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    expect(notes.stop()).toContain("added.md");
+    expect(work.stop()).not.toContain("added.md");
   }, 10_000);
 });
 
@@ -300,6 +464,13 @@ describe("readServerConfig", () => {
     expect(config.port).toBe(4477);
     expect(config.publicOrigin).toBe(ORIGIN);
     expect([...config.allowedLogins]).toEqual([OWNER]);
+    expect(config.vaults).toEqual({ kind: "single", vaultPath: "/srv/vault" });
+
+    const rooted = readServerConfig(
+      { ...base, BRAINARIUM_VAULT: "", BRAINARIUM_VAULTS_ROOT: "/data/vaults" },
+      defaults,
+    );
+    expect(rooted.vaults).toEqual({ kind: "root", root: "/data/vaults" });
   });
 
   it("rejects unsafe or incomplete configurations", () => {
@@ -309,6 +480,13 @@ describe("readServerConfig", () => {
       { ...base, BRAINARIUM_SERVER_DATA: "/srv/vault/.brainarium" },
       { ...base, BRAINARIUM_SERVER_PORT: "70000" },
       { ...base, BRAINARIUM_VAULT: "" },
+      { ...base, BRAINARIUM_VAULTS_ROOT: "/data/vaults" },
+      {
+        ...base,
+        BRAINARIUM_SERVER_DATA: "/srv/vault-root/state",
+        BRAINARIUM_VAULT: "",
+        BRAINARIUM_VAULTS_ROOT: "/srv/vault-root",
+      },
     ]) {
       expect(() => readServerConfig(environment, defaults)).toThrow(
         ServerConfigError,

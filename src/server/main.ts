@@ -33,7 +33,7 @@ async function main(): Promise<void> {
 
   const server = await startBrainariumServer(config);
   process.stderr.write(
-    `brainarium-server: serving one vault on http://${SERVER_HOST}:${server.port} for ${config.publicOrigin}\n`,
+    `brainarium-server: serving ${config.vaults.kind === "single" ? "one vault" : "a vaults root"} on http://${SERVER_HOST}:${server.port} for ${config.publicOrigin}\n`,
   );
 
   const shutdown = (): void => {
