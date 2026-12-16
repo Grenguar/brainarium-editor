@@ -2544,3 +2544,61 @@ kbd {
   margin-top: 0.2rem;
   padding-top: 0.45rem;
 }
+
+/* Phones. Placed last so it wins over the desktop-first rules above: the
+ * collapsed sidebar becomes a slim top bar instead of a rail that covers the
+ * note, the opened sidebar is a drawer, and the note keeps its own scroll
+ * container so reading positions are still remembered. */
+@media (max-width: 560px) {
+  .vault-shell,
+  .vault-shell.sidebar-collapsed {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+  }
+
+  .vault-sidebar.is-collapsed {
+    border-bottom: 1px solid var(--br-border, #c7c5ba);
+    border-right: 0;
+    flex: none;
+    height: auto;
+    padding: 0.4rem 0.75rem;
+    position: static;
+  }
+
+  .vault-sidebar:not(.is-collapsed) {
+    height: 100dvh;
+    left: 0;
+    overflow: auto;
+    position: fixed;
+    top: 0;
+    width: min(19rem, calc(100vw - 2rem));
+    z-index: 10;
+  }
+
+  .document-workspace {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+    padding: 1.25rem 1rem 3rem;
+  }
+
+  .document-toolbar .toolbar-actions {
+    align-items: center;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .document-toolbar .toolbar-actions > button,
+  .document-toolbar .view-toggle {
+    flex: 1 1 auto;
+    width: auto;
+  }
+}
+
+/* Keyboard shortcut hints mean nothing on a touch screen. */
+@media (pointer: coarse) {
+  kbd {
+    display: none;
+  }
+}
