@@ -20,7 +20,7 @@ import type {
   PendingDocumentOpen,
 } from "../shared/contracts/vault";
 import { exportDocumentToPdf } from "./export/document-pdf-export";
-import { validatedExternalUrl } from "./security/external-links";
+import { validatedExternalUrl } from "../shared/external-links";
 
 declare const MAIN_WINDOW_WEBPACK_ENTRY: string;
 declare const MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY: string;

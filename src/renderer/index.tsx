@@ -20,6 +20,7 @@ import type {
 } from "../shared/contracts/vault";
 
 import { hasTextContent } from "../shared/documents";
+import { api, initialCapabilities } from "./api";
 import { parseSyncConflictCopy } from "../shared/sync-conflict";
 import { CsvPreview } from "./csv-preview";
 import { changedCounts } from "./changed-counts";
@@ -349,14 +350,7 @@ const findPositions = (text: string, query: string): number[] => {
 };
 
 const defaultAppInfo: BrainariumAppInfo = {
-  capabilities: {
-    chooseVault: true,
-    copyPath: true,
-    exportPdf: true,
-    importImage: true,
-    recentVaults: true,
-    trash: true,
-  },
+  capabilities: initialCapabilities,
   description: "A local-first editor for the files you already trust.",
   name: "Brainarium",
   version: "",
@@ -766,6 +760,7 @@ const Icon = ({ name }: { name: IconName }): React.JSX.Element => {
 
 const App = (): React.JSX.Element => {
   const [appInfo, setAppInfo] = useState<BrainariumAppInfo>(defaultAppInfo);
+  const can = appInfo.capabilities;
   const [snapshot, setSnapshot] = useState<VaultSnapshot>();
   const [reviewStates, setReviewStates] = useState<DocumentReviewState[]>([]);
   const [changeReview, setChangeReview] = useState<MarkdownChangeReview>();
@@ -899,11 +894,11 @@ const App = (): React.JSX.Element => {
   }, [fileContextMenu]);
 
   const refreshRecents = async (): Promise<void> => {
-    setRecentVaults(await window.brainarium.listRecentVaults());
+    setRecentVaults(await api.listRecentVaults());
   };
 
   const refreshReviewStates = async (): Promise<void> => {
-    setReviewStates(await window.brainarium.reviewStates());
+    setReviewStates(await api.reviewStates());
   };
 
   const saveVaultSession = (): void => {
@@ -913,7 +908,7 @@ const App = (): React.JSX.Element => {
       activeDocumentPath,
       scrollPositions: { ...scrollPositionsRef.current },
     };
-    void window.brainarium.saveVaultSession(state).catch(() => {
+    void api.saveVaultSession(state).catch(() => {
       // Session restoration is a convenience; a failed local state write must
       // never interrupt reading or editing the vault.
     });
@@ -929,7 +924,7 @@ const App = (): React.JSX.Element => {
   }, []);
 
   useEffect(() => {
-    void window.brainarium.appInfo().then(setAppInfo);
+    void api.appInfo().then(setAppInfo);
   }, []);
 
   useEffect(() => () => window.clearTimeout(sessionSaveTimerRef.current), []);
@@ -943,9 +938,9 @@ const App = (): React.JSX.Element => {
 
   useEffect(
     () =>
-      window.brainarium.onVaultChanged((nextSnapshot) => {
+      api.onVaultChanged((nextSnapshot) => {
         setSnapshot(nextSnapshot);
-        void window.brainarium.reviewStates().then(setReviewStates);
+        void api.reviewStates().then(setReviewStates);
         const openDocument = documentRef.current;
         if (!openDocument) return;
         const generation = sessionGenerationRef.current;
@@ -958,7 +953,7 @@ const App = (): React.JSX.Element => {
         }
         if (openDocument.kind === "markdown")
           dispatchSession({ type: "reconcile" });
-        void window.brainarium
+        void api
           .readDocument(openDocument.relativePath)
           .then((freshDocument) => {
             if (
@@ -996,11 +991,9 @@ const App = (): React.JSX.Element => {
       return;
     }
     let cancelled = false;
-    void window.brainarium
-      .changeReview(document.relativePath)
-      .then((review) => {
-        if (!cancelled) setChangeReview(review);
-      });
+    void api.changeReview(document.relativePath).then((review) => {
+      if (!cancelled) setChangeReview(review);
+    });
     return () => {
       cancelled = true;
     };
@@ -1008,7 +1001,7 @@ const App = (): React.JSX.Element => {
 
   useEffect(
     () =>
-      window.brainarium.onVaultGraphChanged((freshGraph) => {
+      api.onVaultGraphChanged((freshGraph) => {
         setLinkGraph(freshGraph);
       }),
     [],
@@ -1029,7 +1022,7 @@ const App = (): React.JSX.Element => {
     setIsChoosing(true);
     setError(undefined);
     try {
-      const result = await window.brainarium.chooseVault();
+      const result = await api.chooseVault();
       if (!result.cancelled) {
         setSnapshot(result.snapshot);
         dispatchSession({ type: "clear" });
@@ -1054,7 +1047,7 @@ const App = (): React.JSX.Element => {
     if (!confirmLeaveDocument()) return;
     setError(undefined);
     try {
-      setSnapshot(await window.brainarium.openRecentVault(id));
+      setSnapshot(await api.openRecentVault(id));
       dispatchSession({ type: "clear" });
       setCopied(false);
       setFindQuery("");
@@ -1109,7 +1102,7 @@ const App = (): React.JSX.Element => {
         scrollPositionsRef.current[currentDocument.relativePath] =
           workspace.scrollTop;
       }
-      const nextDocument = await window.brainarium.readDocument(relativePath);
+      const nextDocument = await api.readDocument(relativePath);
       dispatchSession({ document: nextDocument, type: "open" });
       setLastSavedAt(undefined);
       setCopied(false);
@@ -1134,14 +1127,14 @@ const App = (): React.JSX.Element => {
       // A file the operating system handed us wins over the restored session:
       // the person double-clicked something specific, so asking main first
       // settles the order instead of letting the two race.
-      const opened = await window.brainarium.pendingDocumentOpen();
+      const opened = await api.pendingDocumentOpen();
       if (cancelled) return;
       if (opened) {
         setSnapshot(opened.snapshot);
         await readDocument(opened.relativePath, undefined, "restore");
         return;
       }
-      const restored = await window.brainarium.restoreVaultSession();
+      const restored = await api.restoreVaultSession();
       if (cancelled || !restored.snapshot) return;
       scrollPositionsRef.current = restored.scrollPositions;
       setSnapshot(restored.snapshot);
@@ -1156,7 +1149,7 @@ const App = (): React.JSX.Element => {
 
   useEffect(
     () =>
-      window.brainarium.onDocumentOpened((opened) => {
+      api.onDocumentOpened((opened) => {
         setSnapshot(opened.snapshot);
         void readDocument(opened.relativePath, undefined, "restore");
       }),
@@ -1198,7 +1191,7 @@ const App = (): React.JSX.Element => {
     dispatchSession({ requestId, submittedText, type: "saveStart" });
     setError(undefined);
     try {
-      const result = await window.brainarium.saveDocument({
+      const result = await api.saveDocument({
         baseVersion: current.base.version,
         relativePath: current.base.relativePath,
         text: submittedText,
@@ -1222,9 +1215,7 @@ const App = (): React.JSX.Element => {
     if (!current.base) return;
     setIsReloading(true);
     try {
-      const disk = await window.brainarium.readDocument(
-        current.base.relativePath,
-      );
+      const disk = await api.readDocument(current.base.relativePath);
       if (sessionGenerationRef.current === current.generation) {
         dispatchSession({ document: disk, type: "open" });
         setIsComparing(false);
@@ -1253,7 +1244,7 @@ const App = (): React.JSX.Element => {
       type: "saveStart",
     });
     try {
-      const result = await window.brainarium.saveDocument({
+      const result = await api.saveDocument({
         baseVersion: current.disk.version,
         relativePath: current.base.relativePath,
         text: submittedText,
@@ -1284,7 +1275,7 @@ const App = (): React.JSX.Element => {
     setIsLoadingLinkGraph(true);
     setError(undefined);
     try {
-      const graph = await window.brainarium.buildVaultLinkGraph();
+      const graph = await api.buildVaultLinkGraph();
       setLinkGraph(graph);
       return graph;
     } catch {
@@ -1300,7 +1291,7 @@ const App = (): React.JSX.Element => {
   };
 
   const openExternalLink = (target: string): void => {
-    void window.brainarium.openExternalLink(target).catch(() => {
+    void api.openExternalLink(target).catch(() => {
       setError("Brainarium could not open that external link.");
     });
   };
@@ -1312,7 +1303,7 @@ const App = (): React.JSX.Element => {
     }
     setIsCopying(true);
     try {
-      await window.brainarium.copyDocumentContent(targetPath);
+      await api.copyDocumentContent(targetPath);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
     } catch {
@@ -1332,7 +1323,7 @@ const App = (): React.JSX.Element => {
     if (!targetPath) return;
     setIsExporting(true);
     try {
-      const result = await window.brainarium.exportDocumentPdf({
+      const result = await api.exportDocumentPdf({
         relativePath: targetPath,
       });
       if (result.status === "exported") {
@@ -1363,7 +1354,7 @@ const App = (): React.JSX.Element => {
     );
     if (!confirmed) return;
     try {
-      const result = await window.brainarium.moveDocumentToTrash(relativePath);
+      const result = await api.moveDocumentToTrash(relativePath);
       if (result.status === "missing") {
         setError("That file is no longer part of this vault.");
       }
@@ -1374,7 +1365,7 @@ const App = (): React.JSX.Element => {
 
   const copyDocumentPath = async (relativePath: string): Promise<void> => {
     try {
-      await window.brainarium.copyDocumentPath(relativePath);
+      await api.copyDocumentPath(relativePath);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
     } catch {
@@ -1398,9 +1389,7 @@ const App = (): React.JSX.Element => {
   const markDocumentReviewed = async (): Promise<void> => {
     if (!document || document.kind !== "markdown") return;
     try {
-      setReviewStates(
-        await window.brainarium.markReviewed(document.relativePath),
-      );
+      setReviewStates(await api.markReviewed(document.relativePath));
       setChangeReview(undefined);
     } catch {
       setError("Brainarium could not mark this document as reviewed.");
@@ -1409,7 +1398,7 @@ const App = (): React.JSX.Element => {
 
   const markReviewedAt = async (relativePath: string): Promise<void> => {
     try {
-      setReviewStates(await window.brainarium.markReviewed(relativePath));
+      setReviewStates(await api.markReviewed(relativePath));
       if (documentRef.current?.relativePath === relativePath) {
         setChangeReview(undefined);
       }
@@ -1424,7 +1413,7 @@ const App = (): React.JSX.Element => {
    */
   const markAllDocumentsReviewed = async (): Promise<void> => {
     try {
-      setReviewStates(await window.brainarium.markAllReviewed());
+      setReviewStates(await api.markAllReviewed());
       setChangeReview(undefined);
     } catch {
       setError("Brainarium could not mark these changes as reviewed.");
@@ -1442,9 +1431,7 @@ const App = (): React.JSX.Element => {
   const importImage = async (): Promise<void> => {
     if (document?.kind !== "markdown") return;
     try {
-      const imported = await window.brainarium.importImage(
-        document.relativePath,
-      );
+      const imported = await api.importImage(document.relativePath);
       editorRef.current?.insertText(imported.markdown);
     } catch (error) {
       if (
@@ -1574,7 +1561,7 @@ const App = (): React.JSX.Element => {
       } else if (key === "g") {
         event.preventDefault();
         setWorkspaceView("graph");
-        void window.brainarium
+        void api
           .buildVaultLinkGraph()
           .then(setLinkGraph)
           .catch(() =>
@@ -1621,9 +1608,7 @@ const App = (): React.JSX.Element => {
       return;
     }
     try {
-      setVaultSearchResults(
-        await window.brainarium.searchVault(vaultSearchQuery),
-      );
+      setVaultSearchResults(await api.searchVault(vaultSearchQuery));
     } catch {
       setError("Brainarium could not search this vault.");
     }
@@ -1804,7 +1789,12 @@ const App = (): React.JSX.Element => {
                   directoryCounts={changedDirectoryCounts}
                   node={snapshot.tree}
                   onFileContextMenu={openFileContextMenu}
-                  onSelect={(relativePath) => void readDocument(relativePath)}
+                  onSelect={(relativePath) => {
+                    // On a phone the open sidebar covers the note, so picking
+                    // a file closes it the way a drawer would.
+                    if (window.innerWidth <= 860) setIsSidebarCollapsed(true);
+                    void readDocument(relativePath);
+                  }}
                 />
               </ul>
             </section>
@@ -1847,18 +1837,20 @@ const App = (): React.JSX.Element => {
                 Connections
                 <kbd>{platformShortcuts.connections}</kbd>
               </button>
-              <button
-                className="library-vault-switch"
-                disabled={isChoosing}
-                title="Open another vault"
-                type="button"
-                onClick={() => void chooseVault()}
-              >
-                <Icon name="files" />
-                {isChoosing ? "Opening vault…" : "Open another vault"}
-              </button>
+              {can.chooseVault && (
+                <button
+                  className="library-vault-switch"
+                  disabled={isChoosing}
+                  title="Open another vault"
+                  type="button"
+                  onClick={() => void chooseVault()}
+                >
+                  <Icon name="files" />
+                  {isChoosing ? "Opening vault…" : "Open another vault"}
+                </button>
+              )}
             </nav>
-            {recentVaults.length > 0 && (
+            {can.recentVaults && recentVaults.length > 0 && (
               <nav className="recent-vaults" aria-label="Recent vaults">
                 <button
                   aria-expanded={isRecentVaultsOpen}
@@ -2123,7 +2115,7 @@ const App = (): React.JSX.Element => {
               }
               onOpenDocument={(relativePath) => void readDocument(relativePath)}
               requestChangeReview={(relativePath) =>
-                window.brainarium.changeReview(relativePath)
+                api.changeReview(relativePath)
               }
             />
           ) : workspaceView === "connections" ? (
@@ -2403,11 +2395,13 @@ const App = (): React.JSX.Element => {
                       {editorMode === "assisted" ? "Raw source" : "Assisted"}
                     </button>
                   )}
-                  {document.kind === "markdown" && viewMode === "editor" && (
-                    <button type="button" onClick={() => void importImage()}>
-                      Move image
-                    </button>
-                  )}
+                  {can.importImage &&
+                    document.kind === "markdown" &&
+                    viewMode === "editor" && (
+                      <button type="button" onClick={() => void importImage()}>
+                        Move image
+                      </button>
+                    )}
                   {document.kind === "markdown" && viewMode === "editor" && (
                     <button
                       type="button"
@@ -2438,7 +2432,7 @@ const App = (): React.JSX.Element => {
                       <kbd>{platformShortcuts.copyContent}</kbd>
                     </button>
                   )}
-                  {hasTextContent(document.kind) && (
+                  {can.exportPdf && hasTextContent(document.kind) && (
                     <button
                       aria-label="Export document to PDF"
                       disabled={isExporting || session.status === "dirty"}
@@ -2655,16 +2649,18 @@ const App = (): React.JSX.Element => {
             }}
           >
             <p>{fileContextMenu.relativePath}</p>
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                void copyDocumentPath(fileContextMenu.relativePath);
-                setFileContextMenu(undefined);
-              }}
-            >
-              Copy full path
-            </button>
+            {can.copyPath && (
+              <button
+                role="menuitem"
+                type="button"
+                onClick={() => {
+                  void copyDocumentPath(fileContextMenu.relativePath);
+                  setFileContextMenu(undefined);
+                }}
+              >
+                Copy full path
+              </button>
+            )}
             <button
               disabled={!hasTextContent(fileContextMenu.kind)}
               role="menuitem"
@@ -2676,29 +2672,33 @@ const App = (): React.JSX.Element => {
             >
               Copy content
             </button>
-            <button
-              disabled={!hasTextContent(fileContextMenu.kind)}
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                void exportDocumentPdf(fileContextMenu.relativePath);
-                setFileContextMenu(undefined);
-              }}
-            >
-              Export to PDF…
-            </button>
-            <button
-              className="menuitem-destructive"
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                const target = fileContextMenu.relativePath;
-                setFileContextMenu(undefined);
-                void moveDocumentToTrash(target);
-              }}
-            >
-              Move to Trash…
-            </button>
+            {can.exportPdf && (
+              <button
+                disabled={!hasTextContent(fileContextMenu.kind)}
+                role="menuitem"
+                type="button"
+                onClick={() => {
+                  void exportDocumentPdf(fileContextMenu.relativePath);
+                  setFileContextMenu(undefined);
+                }}
+              >
+                Export to PDF…
+              </button>
+            )}
+            {can.trash && (
+              <button
+                className="menuitem-destructive"
+                role="menuitem"
+                type="button"
+                onClick={() => {
+                  const target = fileContextMenu.relativePath;
+                  setFileContextMenu(undefined);
+                  void moveDocumentToTrash(target);
+                }}
+              >
+                Move to Trash…
+              </button>
+            )}
           </div>
         )}
       </main>
@@ -2725,14 +2725,18 @@ const App = (): React.JSX.Element => {
         JSON, XML, HTML, PDFs, and common image files. Brainarium keeps the
         vault where it is and leaves its source in your hands.
       </p>
-      <button
-        className="primary-action"
-        type="button"
-        onClick={() => void chooseVault()}
-        disabled={isChoosing}
-      >
-        {isChoosing ? "Opening folder picker…" : "Open a vault"}
-      </button>
+      {can.chooseVault ? (
+        <button
+          className="primary-action"
+          type="button"
+          onClick={() => void chooseVault()}
+          disabled={isChoosing}
+        >
+          {isChoosing ? "Opening folder picker…" : "Open a vault"}
+        </button>
+      ) : (
+        !error && <p className="welcome-note">Connecting to your vault…</p>
+      )}
       {error && (
         <p className="error" role="alert">
           {error}
@@ -2741,7 +2745,7 @@ const App = (): React.JSX.Element => {
       <p className="welcome-note">
         Supported text files stay local. Nothing is imported or copied.
       </p>
-      {recentVaults.length > 0 && (
+      {can.recentVaults && recentVaults.length > 0 && (
         <nav className="recent-vaults" aria-label="Recent vaults">
           <p className="section-label">RECENT VAULTS</p>
           {recentVaults.map((recent) => (

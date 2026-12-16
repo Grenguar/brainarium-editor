@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { api } from "../api";
 
 const isLocalAssetReference = (source: string): boolean =>
   Boolean(source) &&
@@ -29,7 +30,7 @@ export const LocalImage = ({
     }
     let cancelled = false;
     let objectUrl: string | undefined;
-    void window.brainarium
+    void api
       .readLocalImage({
         assetPath: sourcePath,
         sourceRelativePath: sourceDocumentPath,
