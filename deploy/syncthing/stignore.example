@@ -1,0 +1,9 @@
+// .stignore for a Brainarium vault shared with Syncthing. Copy into the
+// vault root on every device that syncs it.
+
+// Derived graph cache; each device rebuilds its own.
+.brainarium
+
+// Operating-system clutter.
+(?d).DS_Store
+(?d)Thumbs.db

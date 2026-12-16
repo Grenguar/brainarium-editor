@@ -1,0 +1,8 @@
+#!/bin/sh
+# Read-write Brainarium MCP over ssh stdio, for agents you trust to edit the
+# vault. Writes are version-checked: a stale agent cannot overwrite newer text.
+#   claude mcp add brainarium -- ssh -T brainarium@brainarium /opt/brainarium/bin/brainarium-mcp-rw
+set -eu
+export BRAINARIUM_VAULT=/srv/brainarium/vault
+export BRAINARIUM_MCP_ALLOW_WRITE=true
+exec /opt/brainarium/bin/brainarium-mcp

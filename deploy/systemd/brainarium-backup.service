@@ -1,0 +1,22 @@
+# Encrypted, versioned off-host backup of the vault with restic.
+# Install: /etc/systemd/system/brainarium-backup.service (+ the .timer)
+# /etc/brainarium/restic.env holds RESTIC_REPOSITORY and RESTIC_PASSWORD_FILE;
+# on EC2 the instance role supplies S3 credentials, so no keys live on disk.
+[Unit]
+Description=Back up the Brainarium vault with restic
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=brainarium
+Group=brainarium
+EnvironmentFile=/etc/brainarium/restic.env
+Environment=RESTIC_CACHE_DIR=/var/cache/brainarium-backup
+CacheDirectory=brainarium-backup
+ExecStart=/usr/bin/restic backup /srv/brainarium/vault --exclude /srv/brainarium/vault/.brainarium --exclude /srv/brainarium/vault/.stversions --tag brainarium
+ExecStartPost=/usr/bin/restic forget --tag brainarium --keep-hourly 48 --keep-daily 30 --keep-weekly 12 --keep-monthly 24 --prune
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true

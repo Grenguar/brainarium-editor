@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly Brainarium vault backup
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

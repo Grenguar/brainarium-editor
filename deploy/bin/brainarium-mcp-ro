@@ -1,0 +1,8 @@
+#!/bin/sh
+# Read-only Brainarium MCP over ssh stdio. Point untrusted or exploratory
+# agents here. Client example:
+#   claude mcp add brainarium-ro -- ssh -T brainarium@brainarium /opt/brainarium/bin/brainarium-mcp-ro
+set -eu
+export BRAINARIUM_VAULT=/srv/brainarium/vault
+export BRAINARIUM_MCP_ALLOW_WRITE=false
+exec /opt/brainarium/bin/brainarium-mcp

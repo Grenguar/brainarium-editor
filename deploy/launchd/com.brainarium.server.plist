@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  brainarium-server on a Mac mini. Install as
+  ~/Library/LaunchAgents/com.brainarium.server.plist and load with
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.brainarium.server.plist
+  Edit every path and the allowlist first.
+-->
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>com.brainarium.server</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/opt/homebrew/bin/node</string>
+      <string>/Users/you/brainarium/app/dist/server/main.js</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>BRAINARIUM_VAULT</key>
+      <string>/Users/you/Vault</string>
+      <key>BRAINARIUM_SERVER_DATA</key>
+      <string>/Users/you/Library/Application Support/brainarium-server</string>
+      <key>BRAINARIUM_ALLOWED_LOGINS</key>
+      <string>you@example.com</string>
+      <key>BRAINARIUM_PUBLIC_ORIGIN</key>
+      <string>https://mac-mini.your-tailnet.ts.net</string>
+      <key>BRAINARIUM_INDEXER_BIN</key>
+      <string>/Users/you/brainarium/bin/brainarium-indexer</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardErrorPath</key>
+    <string>/Users/you/Library/Logs/brainarium-server.log</string>
+  </dict>
+</plist>
