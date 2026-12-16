@@ -838,6 +838,31 @@ h1 {
   max-width: 100%;
 }
 
+.tree-file .tree-sync-conflict {
+  border: 1px solid var(--br-accent, #d86d45);
+  border-radius: 999px;
+  color: var(--br-accent, #d86d45);
+  font-size: 0.68rem;
+  margin-left: 0.45rem;
+  margin-right: 0;
+  padding: 0 0.4rem;
+  width: auto;
+}
+
+.document-sync-conflict {
+  align-items: center;
+  border: 1px solid var(--br-accent, #d86d45);
+  border-radius: 6px;
+  color: var(--br-muted, #59635e);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+  gap: 0.6rem;
+  justify-content: space-between;
+  margin: 0 0 1.5rem;
+  padding: 0.6rem 0.8rem;
+}
+
 .document-change-notice {
   align-items: center;
   border-bottom: 1px solid var(--br-border, #c7c5ba);
