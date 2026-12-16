@@ -55,6 +55,26 @@ This is intentional authority separation: the built-in Codex provider remains pr
 - **Changes.** Vault and graph changes reach every connected client as Server-Sent Events with a periodic heartbeat. After reconnecting, a client re-reads the snapshot before trusting its open buffer. Concurrent saves from web clients, the desktop app, and the MCP resolve through the base-version conflict flow above.
 - **Application data.** Review and session state live in `BRAINARIUM_SERVER_DATA`, outside the vault, and follow the same bounded-store rules as the desktop app's application-support data.
 
+### Cloud vaults
+
+[ADR-008](adr/008-cloud-vaults-s3-fargate.md) adds the rules below. All rules above still apply.
+
+- **Vaults root.** `BRAINARIUM_VAULTS_ROOT` replaces `BRAINARIUM_VAULT`; a process sets exactly one of the two. Every non-hidden, non-symlink child directory of the root is a vault, and the vault's name is the directory name. `GET /api/vaults` lists the vaults and `POST /api/vaults` creates one. A name must be one path component of 1–255 bytes that does not start with `.` and contains no `/`, `\` or NUL. A name in a request is matched against the server's own listing; a name that is not listed returns 404.
+- **Routing.** RPC calls use `POST /api/v/<vault>/rpc/<method>`, and events use `GET /api/v/<vault>/events`. Each vault has its own `VaultContext`, its own event subscribers, and its own data directory `<BRAINARIUM_SERVER_DATA>/vaults/<vault>/`. An error message never includes another vault's name or path.
+- **Desktop sync API.**
+  - `GET /api/v/<vault>/sync/manifest` lists every regular, non-hidden file up to the size cap as `{path, version, size}`, where `version` is the SHA-256 of the file's bytes.
+  - `GET …/sync/file?path=` returns the bytes and their version.
+  - `PUT …/sync/file?path=&base=` with `base` set to a version replaces the file only if that version still matches; with `base=none` it creates the file only if it does not exist.
+  - `DELETE …/sync/file?path=&base=` removes the file only if the version still matches.
+  - A version mismatch returns 409 with the current version.
+  - Requests without an `Origin` header must carry `X-Brainarium-Client: desktop`. Requests that send `Origin` follow the web rules above.
+- **MCP over HTTP.**
+  - `brainarium-mcp --http 127.0.0.1:<port>` serves streamable HTTP at `/mcp/<vault>` and `/mcp/ro/<vault>`.
+  - A caller presents either an allowlisted `Tailscale-User-Login` or `Authorization: Bearer <token>`. Tokens come from `BRAINARIUM_MCP_TOKENS` as SHA-256 hashes, each with a scope (`ro` or `rw`) and a vault list; the token is compared in constant time.
+  - The effective write permission is the intersection of the path's mode and the caller's grant. A missing or wrong credential returns 401, and a vault outside the grant returns 404.
+  - The `Host` header must be loopback or `BRAINARIUM_PUBLIC_HOST`.
+  - The transport adds no tools and keeps every ADR-003 rule.
+
 ## Distribution boundary
 
 Release builds run on their native target OS: unsigned macOS DMG and ZIP

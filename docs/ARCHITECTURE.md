@@ -128,6 +128,23 @@ Uses Node's recursive native watch as the fast path, ignores the derived `.brain
  Browser (tailnet) ─ HTTPS proxy ─► brainarium-server ┘
 ```
 
+### Cloud vaults (S3 Files on Fargate)
+
+[ADR-008](adr/008-cloud-vaults-s3-fargate.md) runs the server against a vaults root instead of one vault. Every child directory is a vault. The server keeps a registry of lazily opened `VaultContext`s keyed by the listed name and routes API calls through `/api/v/<vault>/…`.
+
+In AWS the vaults root is an S3 bucket mounted through S3 Files inside one Fargate task. The task runs three containers:
+- `tailscale`, the userspace node that serves HTTPS;
+- `web`;
+- `mcp`, the Rust MCP over streamable HTTP, with logins or per-agent bearer tokens.
+
+The desktop app can link a local folder to a cloud vault. A main-process sync engine then reconciles the folder with the server's manifest, using version-checked writes and Syncthing-style conflict copies.
+
+```text
+ Phone / iPad / Mac browser ─┐                        ┌─ web  127.0.0.1:4477 ─┐
+ Desktop folder sync ────────┼─ tailnet ─► tailscale ─┤                       ├─ /data (S3 Files) ─► S3
+ Claude / Codex / Hermes ────┘   (tag:brainarium)     └─ mcp  127.0.0.1:4480 ─┘
+```
+
 ### Reading renderer
 
 Parses Markdown into a controlled AST, resolves wiki/Markdown links through the index, sanitizes output, and renders only allowed local assets. It never executes raw HTML scripts or remote content.

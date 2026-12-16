@@ -2,6 +2,8 @@
 
 Status: guide for [ADR-007](adr/007-self-hosted-private-web-access.md), 2026-11-30.
 
+For a managed alternative that keeps several vaults in S3 and runs on AWS Fargate with no host to maintain, see [ADR-008](adr/008-cloud-vaults-s3-fargate.md) and [`deploy/aws/`](../deploy/aws/README.md).
+
 This sets up one always-on host that keeps the primary copy of a vault and serves it to your other devices. Nothing on it is reachable from the public internet.
 
 ```text

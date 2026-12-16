@@ -15,4 +15,7 @@ Status: active, 2026-08-25. These items are intentionally unresolved. Validate t
 | OPN-10 | External sync conflict copies               | List `*.sync-conflict-*` files as ordinary documents, marked as a conflict copy of their original; never merge or delete them automatically; MCP unchanged | Syncthing fixtures, real two-device conflict, owner feedback on resolution flow | Self-hosted web access |
 | OPN-11 | Trash on a self-hosted (Linux) server         | Not offered in the web client; files are removed from a device with Trash or by the owner on the host | Recoverable server-side trash design that keeps deleted files out of the vault and its sync | Self-hosted web access |
 
+| OPN-12 | Deletions in desktop folder sync             | Propagate a deletion only when the other side still has the last-synced version; locally deleted files go to the OS Trash, cloud deletions stay recoverable as S3 versions | Two-device delete/edit races, owner feedback, restore drill from S3 versions | Cloud vaults |
+| OPN-13 | Concurrent web and MCP writes on NFS          | Each writer re-checks the base version immediately before an atomic rename; no cross-process lock | Fault-injection test of simultaneous saves on S3 Files; advisory-lock spike | Cloud vaults |
+
 An unresolved item is not permission to implement arbitrary behavior: use the declared default only where one exists and retain a safe fallback.
