@@ -15,6 +15,7 @@ import {
   type BrainariumServer,
   IDENTITY_HEADER,
   startBrainariumServer,
+  staticCacheControl,
 } from "./server";
 
 const ORIGIN = "https://brainarium.example.ts.net";
@@ -48,6 +49,11 @@ async function launch(
   const webRoot = await temporaryDirectory("brainarium-server-web-");
   await writeFile(path.join(webRoot, "index.html"), "<!doctype html>app");
   await writeFile(path.join(webRoot, "main.js"), "console.log(1);");
+  await writeFile(
+    path.join(webRoot, "main.0123456789abcdef0123.js"),
+    "console.log(2);",
+  );
+  await writeFile(path.join(webRoot, "manifest.webmanifest"), "{}");
   await writeFile(path.join(dataDir, "secret.json"), "{}");
   const server = await startBrainariumServer({
     allowedLogins: new Set([OWNER]),
@@ -343,6 +349,38 @@ describe("brainarium-server", () => {
     expect(script.headers["content-type"]).toContain("text/javascript");
     expect(deepLink.body).toBe("<!doctype html>app");
     expect(escape.status).toBe(404);
+  });
+
+  it("caches only content-hashed bundles for good and serves the manifest", async () => {
+    const { port } = await startServer({ "note.md": "# Note\n" });
+
+    const hashed = await request(port, {
+      headers: trusted,
+      path: "/main.0123456789abcdef0123.js",
+    });
+    const unhashed = await request(port, {
+      headers: trusted,
+      path: "/main.js",
+    });
+    const manifest = await request(port, {
+      headers: trusted,
+      path: "/manifest.webmanifest",
+    });
+    const app = await request(port, { headers: trusted, path: "/" });
+
+    expect(hashed.headers["cache-control"]).toBe(
+      "private, max-age=31536000, immutable",
+    );
+    expect(unhashed.headers["cache-control"]).toBe("private, max-age=3600");
+    expect(manifest.headers["content-type"]).toBe("application/manifest+json");
+    expect(app.headers["cache-control"]).toBe("no-store");
+    // Security headers stay on every static response.
+    expect(manifest.headers["content-security-policy"]).toContain(
+      "default-src 'self'",
+    );
+    expect(staticCacheControl("icons/icon-192.png")).toBe(
+      "private, max-age=3600",
+    );
   });
 
   it("streams the snapshot on connect and again after an external edit", async () => {

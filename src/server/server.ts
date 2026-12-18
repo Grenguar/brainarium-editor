@@ -60,7 +60,22 @@ const CONTENT_TYPES: Record<string, string> = {
   ".mjs": "text/javascript; charset=utf-8",
   ".png": "image/png",
   ".svg": "image/svg+xml",
+  ".webmanifest": "application/manifest+json",
   ".woff2": "font/woff2",
+};
+
+/**
+ * Webpack names bundles `name.<contenthash>.js`; a new build always gets a
+ * new name, so those files can be cached for good. Everything else (icons,
+ * the manifest) keeps a short lifetime so an update shows up promptly.
+ */
+const CONTENT_HASHED_ASSET = /\.[0-9a-f]{16,}\.(?:css|js|mjs)$/;
+
+export const staticCacheControl = (fileName: string): string => {
+  if (path.extname(fileName) === ".html") return "no-store";
+  return CONTENT_HASHED_ASSET.test(path.basename(fileName))
+    ? "private, max-age=31536000, immutable"
+    : "private, max-age=3600";
 };
 
 class HttpError extends Error {
@@ -392,10 +407,9 @@ export async function startBrainariumServer(
       filePath = path.join(webRoot, "index.html");
     }
 
-    const isHtml = path.extname(filePath) === ".html";
     response.writeHead(200, {
       ...baseHeaders,
-      "cache-control": isHtml ? "no-store" : "private, max-age=3600",
+      "cache-control": staticCacheControl(filePath),
       "content-type":
         CONTENT_TYPES[path.extname(filePath)] ?? "application/octet-stream",
     });

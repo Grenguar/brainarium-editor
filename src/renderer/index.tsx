@@ -1,8 +1,19 @@
 import { createRoot } from "react-dom/client";
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import forceAtlas2 from "graphology-layout-forceatlas2";
 import Graph from "graphology";
 import Sigma from "sigma";
+import {
+  drawDiscNodeLabel,
+  type NodeHoverDrawingFunction,
+} from "sigma/rendering";
 import { getDocument, type RenderTask } from "pdfjs-dist/webpack.mjs";
 
 import type {
@@ -42,6 +53,7 @@ import {
   type MarkdownEditorMode,
 } from "./editor/markdown-editor";
 import { MarkdownReading } from "./markdown/markdown-reading";
+import { preferredScrollBehavior } from "./motion";
 import {
   desktopShell,
   installWindowChrome,
@@ -57,6 +69,24 @@ import {
   usesPrimaryModifier,
   withShortcut,
 } from "./shortcuts";
+import {
+  COMPACT_SIDEBAR_QUERY,
+  initialSidebarState,
+  isDrawerOpen,
+  isSidebarCollapsed as sidebarIsCollapsed,
+  readSidebarCollapsed,
+  sidebarReducer,
+  writeSidebarCollapsed,
+} from "./sidebar-state";
+import {
+  SYSTEM_DARK_QUERY,
+  applyTheme,
+  readThemePreference,
+  resolveTheme,
+  toggledThemePreference,
+  writeThemePreference,
+  type ResolvedTheme,
+} from "./theme";
 
 import "./styles.css";
 
@@ -76,6 +106,74 @@ const ariaKeys = (name: keyof typeof shortcutKeysFor): string | undefined =>
   shortcutKeysFor[name] || undefined;
 
 installWindowChrome();
+
+const safeLocalStorage = (): Storage | undefined => {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+};
+
+const mediaMatches = (query: string): boolean =>
+  window.matchMedia?.(query).matches ?? false;
+
+/** Subscribes to a media query; returns the unsubscribe function. */
+const watchMedia = (
+  query: string,
+  onChange: (matches: boolean) => void,
+): (() => void) => {
+  const list = window.matchMedia?.(query);
+  if (!list) return () => undefined;
+  const listener = (event: MediaQueryListEvent): void =>
+    onChange(event.matches);
+  list.addEventListener("change", listener);
+  return () => list.removeEventListener("change", listener);
+};
+
+// Apply the appearance before the first render so the window never flashes
+// the wrong palette.
+applyTheme(
+  document,
+  resolveTheme(
+    readThemePreference(safeLocalStorage()),
+    mediaMatches(SYSTEM_DARK_QUERY),
+  ),
+);
+
+const cssColor = (element: Element, token: string, fallback: string): string =>
+  getComputedStyle(element).getPropertyValue(token).trim() || fallback;
+
+/**
+ * Sigma's default hover label sits on a hard-coded white box, which leaves
+ * light night-theme text unreadable. Draw the same shape on the theme surface.
+ */
+const themedNodeHover =
+  (surface: string): NodeHoverDrawingFunction =>
+  (context, data, settings) => {
+    const size = settings.labelSize;
+    const padding = 2;
+    context.font = `${settings.labelWeight} ${size}px ${settings.labelFont}`;
+    context.fillStyle = surface;
+    context.shadowColor = "rgb(0 0 0 / 35%)";
+    context.shadowBlur = 8;
+    const radius = Math.max(data.size, size / 2) + padding;
+    context.beginPath();
+    context.arc(data.x, data.y, radius, 0, Math.PI * 2);
+    if (typeof data.label === "string") {
+      const boxWidth = Math.round(context.measureText(data.label).width + 5);
+      const boxHeight = Math.round(size + 2 * padding);
+      context.rect(
+        data.x,
+        data.y - boxHeight / 2,
+        radius + boxWidth,
+        boxHeight,
+      );
+    }
+    context.fill();
+    context.shadowBlur = 0;
+    drawDiscNodeLabel(context, data, settings);
+  };
 
 const TreeNode = ({
   activePath,
@@ -138,9 +236,11 @@ const TreeNode = ({
           {node.kind === "pdf" ? (
             <Icon name="pdf" />
           ) : (
-            <span aria-hidden="true">{icon}</span>
+            <span aria-hidden="true" className="tree-icon">
+              {icon}
+            </span>
           )}
-          {node.name}
+          <span className="tree-label">{node.name}</span>
           {parseSyncConflictCopy(node.relativePath) && (
             <span
               className="tree-sync-conflict"
@@ -168,8 +268,10 @@ const TreeNode = ({
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
       >
-        <span aria-hidden="true">{isOpen ? "⌄" : "›"}</span>
-        {node.name || "Vault"}
+        <span aria-hidden="true" className="tree-chevron">
+          {isOpen ? "⌄" : "›"}
+        </span>
+        <span className="tree-label">{node.name || "Vault"}</span>
         {changedDescendants > 0 && node.relativePath !== "" && (
           <span
             aria-label={`${changedDescendants} changed since reviewed`}
@@ -238,10 +340,12 @@ const graphScope = (
 const SigmaGraphPreview = ({
   graph,
   query,
+  theme,
   onOpenDocument,
 }: {
   graph: VaultLinkGraph;
   query: string;
+  theme: ResolvedTheme;
   onOpenDocument: (relativePath: string) => void;
 }): React.JSX.Element => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -254,6 +358,16 @@ const SigmaGraphPreview = ({
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    // Canvas colours cannot use CSS variables directly; read the current
+    // theme's tokens and rebuild when the appearance changes.
+    const colors = {
+      dim: cssColor(container, "--br-graph-dim", "#c3c7c1"),
+      edge: cssColor(container, "--br-graph-edge", "#b57a65"),
+      label: cssColor(container, "--br-text", "#273330"),
+      linked: cssColor(container, "--br-graph-linked", "#d86d45"),
+      node: cssColor(container, "--br-graph-node", "#9aa39d"),
+      surface: cssColor(container, "--br-surface", "#f6f3e9"),
+    };
     const search = query.trim().toLocaleLowerCase();
     const visible = new Set(
       graph.nodes
@@ -276,7 +390,7 @@ const SigmaGraphPreview = ({
       const radius = Math.sqrt(index + 1);
       const degree = degrees.get(node.relativePath) ?? 0;
       displayGraph.addNode(node.relativePath, {
-        color: degree > 0 ? "#d86d45" : "#9aa39d",
+        color: degree > 0 ? colors.linked : colors.node,
         forceLabel: degree > 3,
         hidden: !visible.has(node.relativePath),
         label: node.title,
@@ -294,7 +408,7 @@ const SigmaGraphPreview = ({
           `${edge.source}\u0000${edge.target}\u0000${index}`,
           edge.source,
           edge.target,
-          { color: "#b57a65", size: 1 },
+          { color: colors.edge, size: 1 },
         );
       }
     });
@@ -311,9 +425,10 @@ const SigmaGraphPreview = ({
       });
     }
     const renderer = new Sigma(displayGraph, container, {
-      defaultEdgeColor: "#b57a65",
-      defaultNodeColor: "#9aa39d",
-      labelColor: { color: "#273330" },
+      defaultDrawNodeHover: themedNodeHover(colors.surface),
+      defaultEdgeColor: colors.edge,
+      defaultNodeColor: colors.node,
+      labelColor: { color: colors.label },
       labelDensity: 0.7,
       labelFont: "Avenir Next, Avenir, sans-serif",
       labelRenderedSizeThreshold: 8,
@@ -328,7 +443,7 @@ const SigmaGraphPreview = ({
         displayGraph.setNodeAttribute(
           key,
           "color",
-          related.has(key) ? "#d86d45" : "#c3c7c1",
+          related.has(key) ? colors.linked : colors.dim,
         );
       });
       renderer.refresh();
@@ -338,13 +453,13 @@ const SigmaGraphPreview = ({
         displayGraph.setNodeAttribute(
           key,
           "color",
-          (degrees.get(key) ?? 0) > 0 ? "#d86d45" : "#9aa39d",
+          (degrees.get(key) ?? 0) > 0 ? colors.linked : colors.node,
         );
       });
       renderer.refresh();
     });
     return () => renderer.kill();
-  }, [graph, query]);
+  }, [graph, query, theme]);
 
   return (
     <figure className="vault-graph">
@@ -736,6 +851,7 @@ const PdfDocumentPreview = ({
 };
 
 type IconName =
+  | "appearance"
   | "back"
   | "changes"
   | "connections"
@@ -743,13 +859,18 @@ type IconName =
   | "forward"
   | "graph"
   | "menu"
-  | "moon"
+  | "more"
   | "pdf"
-  | "search"
-  | "sun";
+  | "search";
 
 const Icon = ({ name }: { name: IconName }): React.JSX.Element => {
   const paths: Record<IconName, React.JSX.Element> = {
+    appearance: (
+      <>
+        <circle cx="12" cy="12" r="8" />
+        <path d="M12 4a8 8 0 0 0 0 16Z" fill="currentColor" />
+      </>
+    ),
     back: <path d="m14.5 5-7 7 7 7M8 12h9" />,
     changes: (
       <path d="M4 13.5h4l1.5 2.5h5l1.5-2.5h4M4 13.5 6.5 5h11L20 13.5v5.5H4z" />
@@ -763,7 +884,7 @@ const Icon = ({ name }: { name: IconName }): React.JSX.Element => {
       <path d="M6 5.5a2 2 0 1 0 0 .01M18 5.5a2 2 0 1 0 0 .01M12 18.5a2 2 0 1 0 0 .01M7.7 7.1l2.9 9.2M16.3 7.1l-2.9 9.2M8 5.5h8" />
     ),
     menu: <path d="M5 7h14M5 12h14M5 17h14" />,
-    moon: <path d="M20 15.2A8 8 0 1 1 8.8 4 6.2 6.2 0 0 0 20 15.2Z" />,
+    more: <path d="M6 12h.01M12 12h.01M18 12h.01" strokeWidth="3" />,
     pdf: (
       <>
         <path d="M6 3.75h8.2L18 7.55v12.7H6zM14 3.75v4h4" />
@@ -774,12 +895,6 @@ const Icon = ({ name }: { name: IconName }): React.JSX.Element => {
       <>
         <circle cx="10.5" cy="10.5" r="5.5" />
         <path d="m15 15 4 4" />
-      </>
-    ),
-    sun: (
-      <>
-        <circle cx="12" cy="12" r="3.5" />
-        <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" />
       </>
     ),
   };
@@ -844,9 +959,17 @@ const App = (): React.JSX.Element => {
   const [quickOpenIndex, setQuickOpenIndex] = useState(0);
   const [isRecentVaultsOpen, setIsRecentVaultsOpen] = useState(false);
   const [isConnectionsOpen, setIsConnectionsOpen] = useState(false);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(
-    () => window.innerWidth <= 860,
+  const [sidebar, dispatchSidebar] = useReducer(sidebarReducer, undefined, () =>
+    initialSidebarState(
+      mediaMatches(COMPACT_SIDEBAR_QUERY),
+      readSidebarCollapsed(safeLocalStorage()),
+    ),
   );
+  const isSidebarCollapsed = sidebarIsCollapsed(sidebar);
+  const drawerOpen = isDrawerOpen(sidebar);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const [isMoreActionsOpen, setIsMoreActionsOpen] = useState(false);
+  const moreActionsRef = useRef<HTMLDivElement>(null);
   const [fileContextMenu, setFileContextMenu] = useState<FileContextMenu>();
   const [reviewPanelWidth, setReviewPanelWidth] = useState(() => {
     const savedWidth = Number(
@@ -856,7 +979,13 @@ const App = (): React.JSX.Element => {
       ? Math.max(576, Math.min(992, savedWidth))
       : undefined;
   });
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [themePreference, setThemePreference] = useState(() =>
+    readThemePreference(safeLocalStorage()),
+  );
+  const [systemDark, setSystemDark] = useState(() =>
+    mediaMatches(SYSTEM_DARK_QUERY),
+  );
+  const theme = resolveTheme(themePreference, systemDark);
   const [history, setHistory] = useState<NavigationEntry[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [lastSavedAt, setLastSavedAt] = useState<Date>();
@@ -894,14 +1023,78 @@ const App = (): React.JSX.Element => {
     reviewPanelWidth ??
     Math.max(576, Math.min(992, Math.round(window.innerWidth * 0.4)));
 
+  useEffect(
+    () =>
+      watchMedia(COMPACT_SIDEBAR_QUERY, (compact) =>
+        dispatchSidebar({ compact, type: "compact" }),
+      ),
+    [],
+  );
+
   useEffect(() => {
-    const collapseForCompactWindow = (): void => {
-      if (window.innerWidth <= 860) setIsSidebarCollapsed(true);
+    writeSidebarCollapsed(safeLocalStorage(), sidebar.userCollapsed);
+  }, [sidebar.userCollapsed]);
+
+  // The compact drawer is modal: Escape closes it and focus returns to the
+  // toggle that opened it.
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      dispatchSidebar({ type: "dismiss" });
+      sidebarToggleRef.current?.focus();
     };
-    collapseForCompactWindow();
-    window.addEventListener("resize", collapseForCompactWindow);
-    return () => window.removeEventListener("resize", collapseForCompactWindow);
-  }, []);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drawerOpen]);
+
+  useEffect(() => watchMedia(SYSTEM_DARK_QUERY, setSystemDark), []);
+
+  // A layout effect, so canvas consumers (the graph) read the new tokens in
+  // their own effects during the same commit.
+  useLayoutEffect(() => {
+    applyTheme(globalThis.document, theme);
+  }, [theme]);
+
+  useEffect(() => {
+    if (!isMoreActionsOpen) return;
+    const dismiss = (event: PointerEvent): void => {
+      if (
+        event.target instanceof Node &&
+        moreActionsRef.current?.contains(event.target)
+      )
+        return;
+      setIsMoreActionsOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      setIsMoreActionsOpen(false);
+      moreActionsRef.current
+        ?.querySelector<HTMLButtonElement>(".toolbar-more-trigger")
+        ?.focus();
+    };
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isMoreActionsOpen]);
+
+  const toggleTheme = (): void => {
+    const next = toggledThemePreference(themePreference, systemDark);
+    setThemePreference(next);
+    writeThemePreference(safeLocalStorage(), next);
+  };
+
+  /** Any navigation from the compact drawer reveals its result. */
+  const closeDrawer = (): void => dispatchSidebar({ type: "navigate" });
+
+  // Also covers navigation started elsewhere (shortcuts, restored sessions).
+  useEffect(() => {
+    dispatchSidebar({ type: "navigate" });
+    setIsMoreActionsOpen(false);
+  }, [document?.relativePath, workspaceView, snapshot?.rootPath]);
 
   useEffect(() => {
     if (reviewPanelWidth === undefined) return;
@@ -1123,7 +1316,7 @@ const App = (): React.JSX.Element => {
   const scrollToFragment = (fragment: string): void => {
     window.setTimeout(() => {
       globalThis.document.getElementById(fragment)?.scrollIntoView({
-        behavior: "smooth",
+        behavior: preferredScrollBehavior(),
         block: "start",
       });
     }, 0);
@@ -1532,7 +1725,7 @@ const App = (): React.JSX.Element => {
         setIsQuickOpen(true);
         return true;
       case "searchVault":
-        setIsSidebarCollapsed(false);
+        dispatchSidebar({ type: "show" });
         setIsVaultSearchOpen(true);
         setVaultSearchResults([]);
         return true;
@@ -1585,7 +1778,7 @@ const App = (): React.JSX.Element => {
         );
         return true;
       case "toggleSidebar":
-        setIsSidebarCollapsed((current) => !current);
+        dispatchSidebar({ type: "toggle" });
         return true;
       case "showChanges":
         setWorkspaceView("changes");
@@ -1703,7 +1896,8 @@ const App = (): React.JSX.Element => {
       viewMode,
       workspaceView,
     },
-    theme,
+    // The native window follows the same System/Light/Dark choice.
+    themePreference,
   );
 
   const moveFind = (direction: 1 | -1): void => {
@@ -1723,6 +1917,149 @@ const App = (): React.JSX.Element => {
       editorRef.current?.selectSourceRange(from, from + findQuery.length);
     }, 0);
   };
+
+  /**
+   * Secondary document actions. Wide windows show them inline; narrower ones
+   * move them into a "More" menu so the toolbar never wraps into ragged rows.
+   */
+  type ToolbarAction = {
+    ariaLabel?: string;
+    disabled?: boolean;
+    expanded?: boolean;
+    id: string;
+    /** `aria-keyshortcuts`; undefined when the device shows no hints. */
+    keys?: string;
+    label: string;
+    pressed?: boolean;
+    run: () => void;
+    shortcut?: string;
+    title?: string;
+  };
+  const isMarkdownDocument = document?.kind === "markdown";
+  const isEditingMarkdown = isMarkdownDocument && viewMode === "editor";
+  const findAction: ToolbarAction | undefined = isMarkdownDocument
+    ? {
+        expanded: isFindOpen,
+        id: "find",
+        keys: ariaKeys("findInFile"),
+        label: "Find",
+        run: () => {
+          setIsFindOpen(true);
+          setFindIndex(-1);
+        },
+        shortcut: platformShortcuts.findInFile,
+        title: `${withShortcut(
+          "Find in file",
+          platformShortcuts.findInFile,
+        )} — keeps Reading preview open`,
+      }
+    : undefined;
+  const editorActions: ToolbarAction[] = isEditingMarkdown
+    ? [
+        {
+          id: "source",
+          keys: ariaKeys("toggleEditorMode"),
+          label: editorMode === "assisted" ? "Raw source" : "Assisted",
+          pressed: editorMode === "source",
+          run: () =>
+            setEditorMode(editorMode === "assisted" ? "source" : "assisted"),
+          title: withShortcut(
+            "Switch between assisted and raw Markdown",
+            platformShortcuts.toggleEditorMode,
+          ),
+        },
+        ...(can.importImage
+          ? [
+              {
+                id: "image",
+                label: "Move image",
+                run: () => void importImage(),
+              },
+            ]
+          : []),
+        {
+          id: "insert",
+          keys: ariaKeys("insertBlock"),
+          label: "Insert",
+          run: () => editorRef.current?.openInsertMenu(),
+          title: withShortcut(
+            "Insert Markdown block",
+            platformShortcuts.insertBlock,
+          ),
+        },
+      ]
+    : [];
+  const fileActions: ToolbarAction[] =
+    document && hasTextContent(document.kind)
+      ? [
+          {
+            ariaLabel: "Copy document content",
+            disabled: isCopying,
+            id: "copy",
+            keys: ariaKeys("copyContent"),
+            label: copied ? "Copied!" : isCopying ? "Copying…" : "Copy",
+            run: () => void copyDocumentContent(),
+            shortcut: platformShortcuts.copyContent,
+            title: withShortcut(
+              "Copy document content",
+              platformShortcuts.copyContent,
+            ),
+          },
+          ...(can.exportPdf
+            ? [
+                {
+                  ariaLabel: "Export document to PDF",
+                  disabled: isExporting || session.status === "dirty",
+                  id: "export",
+                  label: exportedFileName
+                    ? `Exported ${exportedFileName}`
+                    : isExporting
+                      ? "Exporting…"
+                      : "Export PDF",
+                  run: () => void exportDocumentPdf(),
+                  title:
+                    session.status === "dirty"
+                      ? "Save your changes first — Brainarium exports the saved file."
+                      : "Export document to PDF",
+                },
+              ]
+            : []),
+        ]
+      : [];
+  const moreActions = [
+    ...(findAction ? [findAction] : []),
+    ...editorActions,
+    ...fileActions,
+  ];
+  const renderToolbarAction = (
+    action: ToolbarAction,
+    placement: "inline" | "menu",
+  ): React.JSX.Element => (
+    <button
+      aria-expanded={action.expanded}
+      aria-keyshortcuts={action.keys}
+      aria-label={placement === "inline" ? action.ariaLabel : undefined}
+      aria-pressed={action.pressed}
+      className={
+        placement === "inline"
+          ? `toolbar-secondary${action.id === "source" ? " editor-mode-action" : ""}`
+          : "toolbar-more-item"
+      }
+      disabled={action.disabled}
+      key={action.id}
+      title={action.title}
+      type="button"
+      onClick={() => {
+        if (placement === "menu") setIsMoreActionsOpen(false);
+        action.run();
+      }}
+    >
+      {action.label}
+      {placement === "inline" && action.shortcut && (
+        <kbd aria-hidden="true">{action.shortcut}</kbd>
+      )}
+    </button>
+  );
 
   const savedLabel = (() => {
     if (session.status === "dirty") return "Unsaved changes";
@@ -1779,56 +2116,47 @@ const App = (): React.JSX.Element => {
   if (snapshot) {
     return (
       <main
-        className={`vault-shell${isSidebarCollapsed ? " sidebar-collapsed" : ""}`}
-        data-theme={theme}
+        className={`vault-shell${isSidebarCollapsed ? " sidebar-collapsed" : ""}${drawerOpen ? " drawer-open" : ""}`}
       >
         <aside
           className={`vault-sidebar${isSidebarCollapsed ? " is-collapsed" : ""}`}
         >
           <button
-            aria-label={isSidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
-            aria-pressed={!isSidebarCollapsed}
+            aria-controls="vault-sidebar-content"
+            aria-expanded={!isSidebarCollapsed}
+            aria-label="Sidebar"
             className="sidebar-toggle"
             aria-keyshortcuts={ariaKeys("toggleSidebar")}
+            ref={sidebarToggleRef}
             title={withShortcut(
               `${isSidebarCollapsed ? "Show" : "Hide"} sidebar`,
               platformShortcuts.toggleSidebar,
             )}
             type="button"
-            onClick={() => setIsSidebarCollapsed((current) => !current)}
+            onClick={() => dispatchSidebar({ type: "toggle" })}
           >
             <Icon name="menu" />
           </button>
-          <div className="sidebar-content">
+          <div className="sidebar-content" id="vault-sidebar-content">
             <div className="vault-sidebar-heading">
               <div className="sidebar-app-identity">
                 <span aria-hidden="true" className="sidebar-monogram">
                   B<span className="monogram-cursor">_</span>
                 </span>
-                <div>
-                  <p className="sidebar-app-name">{appInfo.name}</p>
-                  <p className="sidebar-app-version">
-                    {appInfo.version ? `v${appInfo.version}` : "Local app"}
-                  </p>
-                </div>
+                <p className="sidebar-app-name">{appInfo.name}</p>
                 <button
-                  aria-label={
-                    theme === "light" ? "Use night theme" : "Use light theme"
-                  }
+                  aria-label="Dark appearance"
                   aria-pressed={theme === "dark"}
                   className="theme-toggle"
                   title={
-                    theme === "light" ? "Use night theme" : "Use light theme"
+                    themePreference === "system"
+                      ? "Dark appearance (following the system)"
+                      : "Dark appearance"
                   }
                   type="button"
-                  onClick={() =>
-                    setTheme((current) =>
-                      current === "light" ? "dark" : "light",
-                    )
-                  }
+                  onClick={toggleTheme}
                 >
-                  <Icon name={theme === "light" ? "moon" : "sun"} />
-                  <span>{theme === "light" ? "Night" : "Light"}</span>
+                  <Icon name="appearance" />
                 </button>
               </div>
               <p className="eyebrow">OPEN VAULT</p>
@@ -1863,17 +2191,22 @@ const App = (): React.JSX.Element => {
                     void searchVault();
                   }}
                 >
+                  {/* Return submits; a separate Search button repeated the
+                      trigger above it. */}
                   <input
                     aria-label="Search this vault"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    enterKeyHint="search"
                     placeholder="Search all files"
                     ref={vaultSearchInputRef}
+                    spellCheck={false}
                     type="search"
                     value={vaultSearchQuery}
                     onChange={(event) =>
                       setVaultSearchQuery(event.target.value)
                     }
                   />
-                  <button type="submit">Search</button>
                 </form>
               )}
             </div>
@@ -1882,7 +2215,10 @@ const App = (): React.JSX.Element => {
                 aria-keyshortcuts={ariaKeys("quickOpen")}
                 title={withShortcut("Quick open", platformShortcuts.quickOpen)}
                 type="button"
-                onClick={() => setIsQuickOpen(true)}
+                onClick={() => {
+                  closeDrawer();
+                  setIsQuickOpen(true);
+                }}
               >
                 <Icon name="search" />
                 Quick open
@@ -1920,7 +2256,10 @@ const App = (): React.JSX.Element => {
                   <button
                     key={result.relativePath}
                     type="button"
-                    onClick={() => void readDocument(result.relativePath)}
+                    onClick={() => {
+                      closeDrawer();
+                      void readDocument(result.relativePath);
+                    }}
                   >
                     <strong>{result.title}</strong>
                     <span>{result.snippet}</span>
@@ -1938,9 +2277,9 @@ const App = (): React.JSX.Element => {
                   node={snapshot.tree}
                   onFileContextMenu={openFileContextMenu}
                   onSelect={(relativePath) => {
-                    // On a phone the open sidebar covers the note, so picking
-                    // a file closes it the way a drawer would.
-                    if (window.innerWidth <= 860) setIsSidebarCollapsed(true);
+                    // In a compact window the drawer covers the note, so
+                    // picking a file closes it.
+                    closeDrawer();
                     void readDocument(relativePath);
                   }}
                 />
@@ -1956,7 +2295,10 @@ const App = (): React.JSX.Element => {
                   platformShortcuts.changes,
                 )}
                 type="button"
-                onClick={() => setWorkspaceView("changes")}
+                onClick={() => {
+                  closeDrawer();
+                  setWorkspaceView("changes");
+                }}
               >
                 <Icon name="changes" />
                 Changes
@@ -1977,7 +2319,10 @@ const App = (): React.JSX.Element => {
                   platformShortcuts.globalGraph,
                 )}
                 type="button"
-                onClick={() => void openLinkGraph()}
+                onClick={() => {
+                  closeDrawer();
+                  void openLinkGraph();
+                }}
               >
                 <Icon name="graph" />
                 Graph
@@ -1995,7 +2340,10 @@ const App = (): React.JSX.Element => {
                   platformShortcuts.connections,
                 )}
                 type="button"
-                onClick={() => setWorkspaceView("connections")}
+                onClick={() => {
+                  closeDrawer();
+                  setWorkspaceView("connections");
+                }}
               >
                 <Icon name="connections" />
                 Connections
@@ -2054,7 +2402,10 @@ const App = (): React.JSX.Element => {
                       key={recent.id}
                       title={`Open ${recent.name}`}
                       type="button"
-                      onClick={() => void openRecentVault(recent.id)}
+                      onClick={() => {
+                        closeDrawer();
+                        void openRecentVault(recent.id);
+                      }}
                     >
                       {recent.name}
                     </button>
@@ -2063,9 +2414,22 @@ const App = (): React.JSX.Element => {
             )}
           </div>
         </aside>
+        {drawerOpen && (
+          <button
+            aria-label="Close sidebar"
+            className="sidebar-scrim"
+            tabIndex={-1}
+            type="button"
+            onClick={() => {
+              dispatchSidebar({ type: "dismiss" });
+              sidebarToggleRef.current?.focus();
+            }}
+          />
+        )}
         <section
           className="document-workspace"
           aria-label="Document workspace"
+          inert={drawerOpen}
           onScroll={(event) => {
             const activeDocument = documentRef.current;
             if (!activeDocument) return;
@@ -2138,8 +2502,12 @@ const App = (): React.JSX.Element => {
                 </div>
                 <input
                   aria-label="Search files by title or path"
+                  autoCapitalize="none"
+                  autoCorrect="off"
                   autoFocus
+                  enterKeyHint="go"
                   placeholder="Search files by title or path"
+                  spellCheck={false}
                   type="search"
                   value={quickOpenQuery}
                   onChange={(event) => {
@@ -2473,7 +2841,11 @@ const App = (): React.JSX.Element => {
                   <span aria-hidden="true">⌕</span>
                   <input
                     aria-label="Filter graph notes"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    enterKeyHint="search"
                     placeholder="Filter graph notes"
+                    spellCheck={false}
                     type="search"
                     value={graphQuery}
                     onChange={(event) => setGraphQuery(event.target.value)}
@@ -2499,6 +2871,7 @@ const App = (): React.JSX.Element => {
                 <SigmaGraphPreview
                   graph={visibleGraph}
                   query={graphQuery}
+                  theme={theme}
                   onOpenDocument={(relativePath) =>
                     void readDocument(relativePath)
                   }
@@ -2519,7 +2892,9 @@ const App = (): React.JSX.Element => {
                     {document.kind === "markdown" && (
                       <span
                         aria-live="polite"
-                        className="document-save-status"
+                        className={`document-save-status${
+                          savedLabel === "Saved from disk" ? " is-idle" : ""
+                        }`}
                         role="status"
                       >
                         {savedLabel}
@@ -2530,28 +2905,7 @@ const App = (): React.JSX.Element => {
                   <p className="document-path">{document.relativePath}</p>
                 </div>
                 <div className="toolbar-actions">
-                  {document.kind === "markdown" && (
-                    <button
-                      aria-expanded={isFindOpen}
-                      aria-keyshortcuts={ariaKeys("findInFile")}
-                      title={`${withShortcut(
-                        "Find in file",
-                        platformShortcuts.findInFile,
-                      )} — keeps Reading preview open`}
-                      type="button"
-                      onClick={() => {
-                        setIsFindOpen(true);
-                        setFindIndex(-1);
-                      }}
-                    >
-                      Find
-                      {platformShortcuts.findInFile && (
-                        <kbd aria-hidden="true">
-                          {platformShortcuts.findInFile}
-                        </kbd>
-                      )}
-                    </button>
-                  )}
+                  {findAction && renderToolbarAction(findAction, "inline")}
                   {document.kind === "markdown" && (
                     <div
                       className="view-toggle"
@@ -2584,47 +2938,12 @@ const App = (): React.JSX.Element => {
                       </button>
                     </div>
                   )}
-                  {document.kind === "markdown" && viewMode === "editor" && (
-                    <button
-                      aria-keyshortcuts={ariaKeys("toggleEditorMode")}
-                      aria-pressed={editorMode === "source"}
-                      className="editor-mode-action"
-                      title={withShortcut(
-                        "Switch between assisted and raw Markdown",
-                        platformShortcuts.toggleEditorMode,
-                      )}
-                      type="button"
-                      onClick={() =>
-                        setEditorMode(
-                          editorMode === "assisted" ? "source" : "assisted",
-                        )
-                      }
-                    >
-                      {editorMode === "assisted" ? "Raw source" : "Assisted"}
-                    </button>
+                  {editorActions.map((action) =>
+                    renderToolbarAction(action, "inline"),
                   )}
-                  {can.importImage &&
-                    document.kind === "markdown" &&
-                    viewMode === "editor" && (
-                      <button type="button" onClick={() => void importImage()}>
-                        Move image
-                      </button>
-                    )}
-                  {document.kind === "markdown" && viewMode === "editor" && (
+                  {isEditingMarkdown && (
                     <button
-                      type="button"
-                      onClick={() => editorRef.current?.openInsertMenu()}
-                      aria-keyshortcuts={ariaKeys("insertBlock")}
-                      title={withShortcut(
-                        "Insert Markdown block",
-                        platformShortcuts.insertBlock,
-                      )}
-                    >
-                      Insert
-                    </button>
-                  )}
-                  {document.kind === "markdown" && viewMode === "editor" && (
-                    <button
+                      className="toolbar-save"
                       type="button"
                       onClick={() => void saveDocument()}
                       disabled={session.status !== "dirty"}
@@ -2632,44 +2951,35 @@ const App = (): React.JSX.Element => {
                       {session.status === "saving" ? "Saving…" : "Save"}
                     </button>
                   )}
-                  {hasTextContent(document.kind) && (
-                    <button
-                      aria-keyshortcuts={ariaKeys("copyContent")}
-                      aria-label="Copy document content"
-                      title={withShortcut(
-                        "Copy document content",
-                        platformShortcuts.copyContent,
-                      )}
-                      type="button"
-                      onClick={() => void copyDocumentContent()}
-                      disabled={isCopying}
-                    >
-                      {copied ? "Copied!" : isCopying ? "Copying…" : "Copy"}
-                      {platformShortcuts.copyContent && (
-                        <kbd aria-hidden="true">
-                          {platformShortcuts.copyContent}
-                        </kbd>
-                      )}
-                    </button>
+                  {fileActions.map((action) =>
+                    renderToolbarAction(action, "inline"),
                   )}
-                  {can.exportPdf && hasTextContent(document.kind) && (
-                    <button
-                      aria-label="Export document to PDF"
-                      disabled={isExporting || session.status === "dirty"}
-                      title={
-                        session.status === "dirty"
-                          ? "Save your changes first — Brainarium exports the saved file."
-                          : "Export document to PDF"
-                      }
-                      type="button"
-                      onClick={() => void exportDocumentPdf()}
-                    >
-                      {exportedFileName
-                        ? `Exported ${exportedFileName}`
-                        : isExporting
-                          ? "Exporting…"
-                          : "Export PDF"}
-                    </button>
+                  {moreActions.length > 0 && (
+                    <div className="toolbar-more" ref={moreActionsRef}>
+                      <button
+                        aria-controls="toolbar-more-actions"
+                        aria-expanded={isMoreActionsOpen}
+                        aria-label="More actions"
+                        className="toolbar-more-trigger"
+                        title="More actions"
+                        type="button"
+                        onClick={() =>
+                          setIsMoreActionsOpen((current) => !current)
+                        }
+                      >
+                        <Icon name="more" />
+                      </button>
+                      {isMoreActionsOpen && (
+                        <div
+                          className="toolbar-more-list"
+                          id="toolbar-more-actions"
+                        >
+                          {moreActions.map((action) =>
+                            renderToolbarAction(action, "menu"),
+                          )}
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               </header>
@@ -2732,8 +3042,12 @@ const App = (): React.JSX.Element => {
                   <span aria-hidden="true">⌕</span>
                   <input
                     aria-label="Find in file"
+                    autoCapitalize="none"
+                    autoCorrect="off"
                     autoFocus
+                    enterKeyHint="search"
                     placeholder="Find in this file"
+                    spellCheck={false}
                     type="search"
                     value={findQuery}
                     onChange={(event) => {
@@ -2826,6 +3140,7 @@ const App = (): React.JSX.Element => {
                   onChange={(text) => dispatchSession({ text, type: "edit" })}
                   onSave={() => void saveDocument()}
                   ref={editorRef}
+                  theme={theme}
                   value={editorText}
                 />
               ) : document.kind === "csv" ? (
@@ -2941,12 +3256,7 @@ const App = (): React.JSX.Element => {
         <div className="wordmark" aria-hidden="true">
           B<span className="monogram-cursor">_</span>
         </div>
-        <div>
-          <p className="brand-name">{appInfo.name}</p>
-          <p className="brand-version">
-            {appInfo.version ? `Version ${appInfo.version}` : "Local app"}
-          </p>
-        </div>
+        <p className="brand-name">{appInfo.name}</p>
       </div>
       <p className="eyebrow">LOCAL-FIRST NOTEBOOK</p>
       <h1>A quiet place for the files you already trust.</h1>

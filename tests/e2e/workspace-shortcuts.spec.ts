@@ -193,7 +193,12 @@ test("keeps search focused, copies plain source, and restores the reading worksp
     .poll(() => workspace.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(400);
 
-  await page.getByRole("button", { name: "Use night theme" }).click();
+  // The appearance follows the system; only switch when it is not dark yet.
+  const appearance = page.getByRole("button", { name: "Dark appearance" });
+  if ((await appearance.getAttribute("aria-pressed")) !== "true") {
+    await appearance.click();
+  }
+  await expect(appearance).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "skills-lock.json" }).click();
   const jsonSource = page.locator(".document-source");
   await expect(jsonSource).toBeVisible();
@@ -463,12 +468,16 @@ test("runs the native menu and the macOS shortcuts without hijacking text editin
     )
     .toEqual({ file: readingPath, title: "reading" });
 
-  // The native appearance follows the in-app theme (night, from the first test).
+  // The native appearance follows the in-app theme (dark, from the first
+  // test). The source is "dark", or "system" when the system is already dark.
   await expect
     .poll(() =>
-      application?.evaluate(({ nativeTheme }) => nativeTheme.themeSource),
+      application?.evaluate(({ nativeTheme }) => ({
+        dark: nativeTheme.shouldUseDarkColors,
+        followsApp: ["dark", "system"].includes(nativeTheme.themeSource),
+      })),
     )
-    .toBe("dark");
+    .toEqual({ dark: true, followsApp: true });
 
   // Shortcut hints move out of accessible names into aria-keyshortcuts.
   const copyButton = page.getByRole("button", {
