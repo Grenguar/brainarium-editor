@@ -3825,6 +3825,13 @@ dialog.quick-open-dialog::backdrop {
     min-height: var(--touch-target);
   }
 
+  .vault-shell .sidebar-commands button,
+  .vault-shell .vault-search-trigger,
+  .vault-shell .vault-action-primary,
+  .vault-shell .vault-action-secondary {
+    min-height: var(--touch-target);
+  }
+
   .view-toggle button,
   .graph-search input {
     min-height: var(--touch-target);

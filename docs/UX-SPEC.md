@@ -50,6 +50,42 @@ Switching with unresolved save conflicts or an unreviewed agent proposal require
 - Broken/unavailable external symlinks show a lock indicator.
 - Context menu: Open, Reveal in Finder, Copy Relative Path, Copy Wiki-link. Rename is P1.
 - Empty folder, permission error, and deleted file have local recovery states rather than global error pages.
+- The tree is an outline (`role="tree"`): one tab stop; ↑/↓ move, → opens a
+  folder or moves into it, ← closes it or moves to its parent, Home/End,
+  Return opens, and typing a name selects it. Space shows a quick preview
+  beside the row without opening the file. Shift+F10 or the menu key opens
+  the row's menu, the same menu a right-click opens; ⌘⌫ (Delete on Windows
+  and Linux) moves a file to the Trash after confirmation where the host
+  supports it. Folders offer Expand All, Collapse All, and Find Files in
+  Folder.
+- On touch screens the open row shows a 44 pt "⋯" button and every row
+  opens its menu on a 500 ms long-press.
+- Menus opened at a point stay inside the window, focus their first item,
+  move with ↑/↓/Home/End and type-ahead, and return focus on Escape.
+  Links in a rendered note have a menu too (Open, Copy full path, Copy
+  content; Open Link and Copy Link Address for web links).
+
+### Compact layouts
+
+- Below 700 px (iPhone, iPad Split View and narrow Stage Manager windows)
+  there is no rail: a top bar shows Back, the current title centred, and a
+  Files button that opens the sidebar as a drawer. The document uses the
+  full width.
+- At phone widths (≤560 px) the web client adds a bottom tab bar (Files,
+  Search, Graph, Changes) with the current tab marked, and while editing,
+  Read/Edit and Save sit in a toolbar that stays above the on-screen
+  keyboard.
+- On touch screens a swipe right from just inside the left edge brings the
+  sidebar in (the drawer follows the finger) and a swipe left on it puts it
+  away, at every width. The outermost points of the edge are left to
+  Safari's back swipe.
+- Touch screens size text with Dynamic Type; chrome keeps 44 pt targets.
+
+### Web address
+
+The web client's address bar names the open note (`?vault=…&path=…`).
+Opening a note adds a history entry; Back, Forward, swipe-back, and reload
+return to the note. The desktop app has no address bar and ignores this.
 
 ## Reading mode
 
@@ -167,6 +203,9 @@ Name collisions, missing capabilities, and disabled extensions fail visibly. V1 
 ## Themes
 
 Settings offer Default (follow system), Brainarium Light, and Brainarium Dark.
+Today the choice is the Appearance menu in the sidebar header (System, Light,
+Dark) and View ▸ Appearance in the desktop app; it is stored as
+`brainarium.theme`, and System is the absence of a stored value.
 
 - Light: warm-neutral canvas, slightly cooler sidebar, near-black text, restrained blue accent.
 - Dark: charcoal rather than pure black, low-contrast borders, non-neon syntax colors.
@@ -207,5 +246,16 @@ Shortcuts are provisional and must be checked for macOS/editor conflicts during 
 - All menus work with arrows, Enter, Escape, and type-ahead.
 - Visible focus is never conveyed by color alone.
 - Reading mode has semantic headings, lists, links, tables, and code labels.
+- Landmarks: the sidebar is an `aside` labelled Vault, the document is the
+  one `main` (`#document`), and a "Skip to document" link is the first tab
+  stop. The open file's title is the page's only `h1`; a note's own headings
+  report one level lower (`aria-level` n+1) without changing the source.
+- Unresolved links and change markers are announced through visually hidden
+  text, not live regions or labels that hide the visible words.
+- Quick open is a modal dialog: Tab stays inside, Escape closes it, focus
+  returns to what opened it, and the field is a combobox owning a listbox.
+- The graph canvas is an image with a summary; the same notes are a list of
+  buttons beside it, filtered by the graph filter. On touch the first tap
+  highlights a note's neighbours and the second (or Open) opens it.
 - Respect reduced motion; streaming text does not force-scroll after the user scrolls away.
 - Maintain WCAG AA contrast for body text and controls.

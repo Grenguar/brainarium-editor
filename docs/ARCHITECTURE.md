@@ -214,8 +214,9 @@ Validate sender frame, arguments, active vault, resolved target path, payload si
 The native desktop shell (`src/main/shell`, contract in `src/shared/contracts/desktop-shell.ts`) adds a small, separate surface, exposed as the optional `desktopShell` member of the renderer API and absent in the web client:
 
 - `shell:menuCommand` (main → renderer): the only path from the application menu into the page. It carries one allowlisted `MenuAction`, or `openRecentVault` with a recent-vault id; preload re-checks it with `isMenuCommand`. The renderer runs the same function its keyboard shortcut runs. Its keydown handler claims a shortcut first (`preventDefault`), so a key press never also triggers the menu item.
-- `shell:state` (renderer → main): menu enablement and window chrome state (dirty, document kind, vault-relative path, view). Main checks the sender and `isDesktopShellState`, then resolves the proxy-icon path itself against the active vault's document list.
+- `shell:state` (renderer → main): menu enablement and window chrome state (dirty, document kind, vault-relative path, view, and the System/Light/Dark choice that checks View ▸ Appearance, whose items come back as the `appearanceSystem`/`appearanceLight`/`appearanceDark` menu actions). Main checks the sender and `isDesktopShellState`, then resolves the proxy-icon path itself against the active vault's document list.
 - `shell:nativeTheme` (renderer → main): `system | light | dark` for `nativeTheme.themeSource`.
+- The renderer loads CodeMirror and PDF.js with `import()` on first use. Lazy chunks are ordinary `'self'` scripts emitted next to the window bundle (`renderer/main_window/chunks/`), so the CSP keeps `script-src 'self'` and no eval.
 - `shell:openDropped` (preload → main): a dropped item's path, which preload reads with `webUtils.getPathForFile`, so the page never sees host paths. Files built in script have no path and are refused. Main opens a folder as a vault, or a supported file the way a double-clicked one opens.
 
 ## Editor and extension model
