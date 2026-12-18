@@ -1,3 +1,4 @@
+import { isSyncablePath } from "../shared/contracts/cloud-sync";
 import { syncConflictCopyPath } from "../shared/sync-conflict";
 import {
   CloudOfflineError,
@@ -24,6 +25,8 @@ export type SyncFolderOptions = {
   localCache?: VersionCache;
   localRoot: string;
   now?: () => Date;
+  /** Stops the pass before its next file; finished files keep their result. */
+  signal?: AbortSignal;
   /** Removes a local file the cloud deleted; the desktop app uses the OS Trash. */
   trash: (absolutePath: string) => Promise<void>;
   vault: string;
@@ -111,6 +114,14 @@ export async function syncFolder(
     ...Object.keys(base),
   ]);
   for (const relativePath of [...paths].sort()) {
+    if (options.signal?.aborted) break;
+    if (!isSyncablePath(relativePath)) {
+      // Excluded by the sync rules (for example inside node_modules, or a
+      // file kind Brainarium does not show). Stop tracking it without
+      // touching either copy, so narrowing the rules never deletes anything.
+      delete base[relativePath];
+      continue;
+    }
     const localVersion = local.get(relativePath)?.version;
     const remoteVersion = remote.get(relativePath)?.version;
     const baseVersion = base[relativePath];

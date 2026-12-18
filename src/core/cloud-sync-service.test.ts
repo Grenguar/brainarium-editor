@@ -1,4 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -75,11 +82,9 @@ describe("CloudSyncService", () => {
       vault: "Journal",
     });
 
-    expect(linked).toMatchObject({
-      linked: true,
-      state: "idle",
-      vault: "Journal",
-    });
+    // Linking returns at once; the first pass runs in the background.
+    expect(linked).toMatchObject({ linked: true, vault: "Journal" });
+    expect(await service.syncNow(local)).toMatchObject({ state: "idle" });
     expect(await readFile(path.join(root, "Journal", "note.md"), "utf8")).toBe(
       "# Note\n",
     );
@@ -92,6 +97,38 @@ describe("CloudSyncService", () => {
 
     expect((await service.unlink(local)).linked).toBe(false);
     expect((await service.status(local)).linked).toBe(false);
+  });
+
+  it("stops a long first pass as soon as the folder is unlinked", async () => {
+    const { local, origin, root } = await setup();
+    const slow = new CloudSyncService({
+      clientFor: (target) =>
+        new (class extends CloudSyncClient {
+          override async upload(
+            ...args: Parameters<CloudSyncClient["upload"]>
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            return super.upload(...args);
+          }
+        })(target, fetch, { [IDENTITY_HEADER]: OWNER }),
+      dataDir: await temporary("brainarium-app-data-"),
+      deviceId: deviceIdFor("slow"),
+      onStatus: () => undefined,
+      trash: (absolutePath) => rm(absolutePath),
+    });
+    services.push(slow);
+    for (let index = 0; index < 60; index += 1) {
+      await writeFile(path.join(local, `note-${index}.md`), `# ${index}\n`);
+    }
+
+    await slow.link(local, { create: true, origin, vault: "Big" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const started = Date.now();
+    expect((await slow.unlink(local)).linked).toBe(false);
+
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect((await readdir(path.join(root, "Big"))).length).toBeLessThan(60);
+    expect((await slow.status(local)).linked).toBe(false);
   });
 
   it("refuses unknown vaults and disallowed server addresses", async () => {

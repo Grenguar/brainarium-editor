@@ -11,6 +11,7 @@ import {
 import path from "node:path";
 
 import {
+  isSyncableDirectoryPath,
   isSyncablePath,
   SYNC_MAX_FILE_BYTES,
   type SyncManifestEntry,
@@ -64,12 +65,13 @@ export async function scanSyncManifest(
     }
     for (const entry of entries) {
       const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (!isSyncablePath(relativePath)) continue;
       const absolutePath = path.join(directory, entry.name);
       // Dirents never follow symlinks, so links are skipped outright.
       if (entry.isDirectory()) {
-        await walk(absolutePath, relativePath);
-      } else if (entry.isFile()) {
+        if (isSyncableDirectoryPath(relativePath)) {
+          await walk(absolutePath, relativePath);
+        }
+      } else if (entry.isFile() && isSyncablePath(relativePath)) {
         try {
           const stats = await lstat(absolutePath);
           if (stats.size > SYNC_MAX_FILE_BYTES) continue;

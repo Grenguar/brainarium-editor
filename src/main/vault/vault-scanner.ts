@@ -8,44 +8,13 @@ import type {
   VaultSnapshot,
   VaultTreeDirectory,
 } from "../../shared/contracts/vault";
-
-const IGNORED_DIRECTORY_NAMES = new Set([".git", "node_modules"]);
+import {
+  documentKindForName,
+  IGNORED_DIRECTORY_NAMES,
+} from "../../shared/documents";
 
 function documentKind(fileName: string): DocumentKind | undefined {
-  const extension = path.extname(fileName).toLowerCase();
-
-  if (extension === ".md" || extension === ".markdown") {
-    return "markdown";
-  }
-  if (extension === ".csv") {
-    return "csv";
-  }
-  if (extension === ".txt") {
-    return "text";
-  }
-  if (extension === ".json") {
-    return "json";
-  }
-  if (extension === ".xml") {
-    return "xml";
-  }
-  if (extension === ".html" || extension === ".htm") {
-    return "html";
-  }
-  if (extension === ".pdf") {
-    return "pdf";
-  }
-  if (
-    extension === ".avif" ||
-    extension === ".gif" ||
-    extension === ".jpeg" ||
-    extension === ".jpg" ||
-    extension === ".png" ||
-    extension === ".webp"
-  ) {
-    return "image";
-  }
-  return undefined;
+  return documentKindForName(fileName);
 }
 
 function isPathInside(rootPath: string, candidatePath: string): boolean {
