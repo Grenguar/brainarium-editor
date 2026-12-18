@@ -52,8 +52,12 @@ server so an AI client can help without becoming a broad filesystem agent.
 - Build and filter a global or local note graph; inspect outgoing links and
   backlinks for the current note.
 - Use native-feeling, cross-platform shortcuts: <kbd>⌘P</kbd>/<kbd>Ctrl+P</kbd>
-  for Quick open, <kbd>⌘F</kbd>/<kbd>Ctrl+F</kbd> for Find, and
-  <kbd>⇧⌘F</kbd>/<kbd>Ctrl+Shift+F</kbd> for vault search.
+  for Quick open, <kbd>⌘F</kbd>/<kbd>Ctrl+F</kbd> for Find (then
+  <kbd>⌘G</kbd>/<kbd>⇧⌘G</kbd> for the next and previous match),
+  <kbd>⇧⌘F</kbd>/<kbd>Ctrl+Shift+F</kbd> for vault search,
+  <kbd>⌥⌘G</kbd> for the graph, and <kbd>⌘[</kbd>/<kbd>⌘]</kbd> for Back and
+  Forward. On macOS the desktop app has a full menu bar, a native context
+  menu with spelling suggestions, and a translucent sidebar.
 
 ## How it fits together
 

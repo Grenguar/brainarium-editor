@@ -6,6 +6,10 @@ import Sigma from "sigma";
 import { getDocument, type RenderTask } from "pdfjs-dist/webpack.mjs";
 
 import type {
+  MenuAction,
+  MenuCommand,
+} from "../shared/contracts/desktop-shell";
+import type {
   BrainariumAppInfo,
   DocumentReviewState,
   DocumentKind,
@@ -39,15 +43,39 @@ import {
 } from "./editor/markdown-editor";
 import { MarkdownReading } from "./markdown/markdown-reading";
 import {
+  desktopShell,
+  installWindowChrome,
+  useDesktopShell,
+} from "./menu-actions";
+import {
+  isEditableTarget,
+  isTouchOnlyDevice,
+  shortcutActionFor,
+  shortcutKeys,
   shortcutLabels,
   shortcutPlatform,
   usesPrimaryModifier,
+  withShortcut,
 } from "./shortcuts";
 
 import "./styles.css";
 
 const currentShortcutPlatform = shortcutPlatform(navigator.userAgent);
-const platformShortcuts = shortcutLabels(currentShortcutPlatform);
+const isTouchOnly = isTouchOnlyDevice(navigator.userAgent, {
+  anyFinePointer: window.matchMedia?.("(any-pointer: fine)").matches,
+  maxTouchPoints: navigator.maxTouchPoints,
+});
+const platformShortcuts = shortcutLabels(currentShortcutPlatform, {
+  touchOnly: isTouchOnly,
+});
+/** `aria-keyshortcuts` values; undefined drops the attribute. */
+const shortcutKeysFor = shortcutKeys(currentShortcutPlatform, {
+  touchOnly: isTouchOnly,
+});
+const ariaKeys = (name: keyof typeof shortcutKeysFor): string | undefined =>
+  shortcutKeysFor[name] || undefined;
+
+installWindowChrome();
 
 const TreeNode = ({
   activePath,
@@ -669,7 +697,8 @@ const PdfDocumentPreview = ({
           <button
             aria-label="Zoom out PDF"
             disabled={zoom <= 60}
-            title="Zoom out (Cmd/Ctrl+-)"
+            aria-keyshortcuts={ariaKeys("zoomOut")}
+            title={withShortcut("Zoom out", platformShortcuts.zoomOut)}
             type="button"
             onClick={() => setZoom((current) => current - 10)}
           >
@@ -677,7 +706,8 @@ const PdfDocumentPreview = ({
           </button>
           <button
             aria-label="Fit PDF page"
-            title="Fit page (Cmd/Ctrl+0)"
+            aria-keyshortcuts={ariaKeys("fitPage")}
+            title={withShortcut("Fit page", platformShortcuts.fitPage)}
             type="button"
             onClick={fitPage}
           >
@@ -686,7 +716,8 @@ const PdfDocumentPreview = ({
           <button
             aria-label="Zoom in PDF"
             disabled={zoom >= 200}
-            title="Zoom in (Cmd/Ctrl++)"
+            aria-keyshortcuts={ariaKeys("zoomIn")}
+            title={withShortcut("Zoom in", platformShortcuts.zoomIn)}
             type="button"
             onClick={() => setZoom((current) => current + 10)}
           >
@@ -1481,113 +1512,88 @@ const App = (): React.JSX.Element => {
     return () => window.cancelAnimationFrame(focusSearch);
   }, [isVaultSearchOpen]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      const key = event.key.toLocaleLowerCase();
-      if (event.key === "Escape") {
-        setIsQuickOpen(false);
-        setIsFindOpen(false);
-        setIsConnectionsOpen(false);
-        return;
-      }
-      if (
-        event.altKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        event.key === "ArrowLeft"
-      ) {
-        event.preventDefault();
-        navigateHistory(-1);
-        return;
-      }
-      if (
-        event.altKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        event.key === "ArrowRight"
-      ) {
-        event.preventDefault();
-        navigateHistory(1);
-        return;
-      }
-      if (!usesPrimaryModifier(currentShortcutPlatform, event)) return;
-
-      if (key === "r") {
-        const activeDocument = documentRef.current;
-        const workspace = documentWorkspaceRef.current;
-        if (activeDocument && workspace) {
-          scrollPositionsRef.current[activeDocument.relativePath] =
-            workspace.scrollTop;
-        }
-        saveVaultSession();
-        return;
-      }
-
-      if (key === "p" && !event.shiftKey) {
-        event.preventDefault();
+  /**
+   * Runs one menu command. Keyboard shortcuts and the application menu both
+   * come through here, so a menu item and its key can never drift apart.
+   * Returns false when the command does not apply right now, which leaves
+   * the key to the browser, the editor, and the menu.
+   */
+  const runMenuAction = (action: MenuAction): boolean => {
+    const activeDocument = documentRef.current;
+    const isMarkdown = activeDocument?.kind === "markdown";
+    if (action === "openVault") {
+      if (!can.chooseVault) return false;
+      void chooseVault();
+      return true;
+    }
+    if (!snapshot) return false;
+    switch (action) {
+      case "quickOpen":
         setIsQuickOpen(true);
-      } else if (key === "f" && event.shiftKey) {
-        event.preventDefault();
+        return true;
+      case "searchVault":
+        setIsSidebarCollapsed(false);
         setIsVaultSearchOpen(true);
         setVaultSearchResults([]);
-      } else if (key === "f" && document?.kind === "markdown") {
-        event.preventDefault();
+        return true;
+      case "find":
+        if (!isMarkdown) return false;
         setIsFindOpen(true);
         setFindIndex(-1);
-      } else if (
-        key === "c" &&
-        event.shiftKey &&
-        documentRef.current !== undefined &&
-        hasTextContent(documentRef.current.kind)
-      ) {
-        event.preventDefault();
+        return true;
+      case "findNext":
+      case "findPrevious":
+        if (!isMarkdown) return false;
+        if (!isFindOpen || !findQuery) {
+          setIsFindOpen(true);
+          setFindIndex(-1);
+          if (!findQuery) return true;
+        }
+        moveFind(action === "findNext" ? 1 : -1);
+        return true;
+      case "copyDocument":
+        if (!activeDocument || !hasTextContent(activeDocument.kind)) {
+          return false;
+        }
         void copyDocumentContent();
-      } else if (
-        key === "c" &&
-        documentRef.current !== undefined &&
-        hasTextContent(documentRef.current.kind)
-      ) {
-        const target = event.target;
+        return true;
+      case "save":
+        void saveDocument();
+        return true;
+      case "exportPdf":
         if (
-          target instanceof HTMLInputElement ||
-          target instanceof HTMLTextAreaElement ||
-          (target instanceof HTMLElement && target.isContentEditable)
+          !can.exportPdf ||
+          !activeDocument ||
+          !hasTextContent(activeDocument.kind) ||
+          sessionRef.current.status === "dirty"
         ) {
-          return;
+          return false;
         }
-        event.preventDefault();
-        const selectedText = window.getSelection()?.toString();
-        if (selectedText) {
-          void copyPlainSelection(selectedText);
-        } else {
-          void copyDocumentContent();
-        }
-      } else if (key === "e" && document?.kind === "markdown") {
-        event.preventDefault();
+        void exportDocumentPdf();
+        return true;
+      case "toggleReadEdit":
+        if (!isMarkdown) return false;
         setViewMode((current) =>
           current === "preview" ? "editor" : "preview",
         );
-      } else if (
-        key === "m" &&
-        event.shiftKey &&
-        document?.kind === "markdown"
-      ) {
-        event.preventDefault();
+        return true;
+      case "toggleRawSource":
+        if (!isMarkdown) return false;
         setViewMode("editor");
         setEditorMode((current) =>
           current === "assisted" ? "source" : "assisted",
         );
-      } else if (key === "l" && event.shiftKey) {
-        event.preventDefault();
+        return true;
+      case "toggleSidebar":
         setIsSidebarCollapsed((current) => !current);
-      } else if (key === "u" && event.shiftKey) {
-        event.preventDefault();
+        return true;
+      case "showChanges":
         setWorkspaceView("changes");
-      } else if (key === "g" && event.shiftKey) {
-        event.preventDefault();
+        return true;
+      case "showConnections":
         setWorkspaceView("connections");
-      } else if (key === "g") {
-        event.preventDefault();
+        return true;
+      case "showGraph":
         setWorkspaceView("graph");
         void api
           .buildVaultLinkGraph()
@@ -1595,11 +1601,110 @@ const App = (): React.JSX.Element => {
           .catch(() =>
             setError("Brainarium could not build the vault link graph."),
           );
+        return true;
+      case "back":
+        navigateHistory(-1);
+        return true;
+      case "forward":
+        navigateHistory(1);
+        return true;
+    }
+  };
+
+  const runMenuCommand = (command: MenuCommand): void => {
+    if (command.action === "openRecentVault") {
+      void openRecentVault(command.vaultId);
+      return;
+    }
+    runMenuAction(command.action);
+  };
+
+  // The keydown listener is registered once and always reaches the latest
+  // render's state through this ref.
+  const runMenuActionRef = useRef(runMenuAction);
+  runMenuActionRef.current = runMenuAction;
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        setIsQuickOpen(false);
+        setIsFindOpen(false);
+        setIsConnectionsOpen(false);
+        return;
       }
+      const editable = isEditableTarget(event.target);
+      if (
+        usesPrimaryModifier(currentShortcutPlatform, event) &&
+        !event.altKey
+      ) {
+        const key = event.key.toLocaleLowerCase();
+        if (key === "r") {
+          const activeDocument = documentRef.current;
+          const workspace = documentWorkspaceRef.current;
+          if (activeDocument && workspace) {
+            scrollPositionsRef.current[activeDocument.relativePath] =
+              workspace.scrollTop;
+          }
+          saveVaultSession();
+          return;
+        }
+        if (key === "c" && !event.shiftKey) {
+          // ⌘C copies the selection as plain text. With nothing selected it
+          // does nothing; copying the whole file is ⇧⌘C.
+          const selectedText = window.getSelection()?.toString();
+          if (editable || !selectedText) return;
+          event.preventDefault();
+          void copyPlainSelection(selectedText);
+          return;
+        }
+      }
+      const action = shortcutActionFor(currentShortcutPlatform, event, {
+        isDesktopApp: desktopShell !== undefined,
+        isEditableTarget: editable,
+      });
+      if (action && runMenuActionRef.current(action)) event.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [document, history, historyIndex, snapshot]);
+  }, []);
+
+  useDesktopShell(
+    {
+      confirmLeave: confirmLeaveDocument,
+      onCommand: runMenuCommand,
+      reportError: setError,
+      showDocument: (opened) => {
+        setSnapshot(opened.snapshot);
+        void readDocument(opened.relativePath, undefined, "restore");
+      },
+      showVault: (nextSnapshot) => {
+        setSnapshot(nextSnapshot);
+        dispatchSession({ type: "clear" });
+        setCopied(false);
+        setFindQuery("");
+        setLinkGraph(undefined);
+        setWorkspaceView("document");
+        setIsComparing(false);
+        setIsConfirmingReload(false);
+        void refreshRecents();
+      },
+    },
+    {
+      canGoBack: historyIndex > 0,
+      canGoForward: historyIndex < history.length - 1,
+      dirty: document?.kind === "markdown" && session.status === "dirty",
+      documentKind: snapshot ? document?.kind : undefined,
+      documentPath: snapshot ? document?.relativePath : undefined,
+      documentTitle: snapshot ? document?.title : undefined,
+      editorMode,
+      hasVault: snapshot !== undefined,
+      sidebarVisible: !isSidebarCollapsed,
+      vaultName: snapshot?.tree.name,
+      viewMode,
+      workspaceView,
+    },
+    theme,
+  );
 
   const moveFind = (direction: 1 | -1): void => {
     if (findPositionsInDocument.length === 0) return;
@@ -1684,7 +1789,11 @@ const App = (): React.JSX.Element => {
             aria-label={isSidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
             aria-pressed={!isSidebarCollapsed}
             className="sidebar-toggle"
-            title={`${isSidebarCollapsed ? "Show" : "Hide"} sidebar (Cmd+Shift+L)`}
+            aria-keyshortcuts={ariaKeys("toggleSidebar")}
+            title={withShortcut(
+              `${isSidebarCollapsed ? "Show" : "Hide"} sidebar`,
+              platformShortcuts.toggleSidebar,
+            )}
             type="button"
             onClick={() => setIsSidebarCollapsed((current) => !current)}
           >
@@ -1728,8 +1837,12 @@ const App = (): React.JSX.Element => {
             </div>
             <div className="vault-search-controls">
               <button
+                aria-keyshortcuts={ariaKeys("searchVault")}
                 className="vault-search-trigger"
-                title={`Search this vault (${platformShortcuts.searchVault})`}
+                title={withShortcut(
+                  "Search this vault",
+                  platformShortcuts.searchVault,
+                )}
                 type="button"
                 onClick={() => {
                   setIsVaultSearchOpen((current) => !current);
@@ -1738,7 +1851,9 @@ const App = (): React.JSX.Element => {
               >
                 <Icon name="search" />
                 Search
-                <kbd>{platformShortcuts.searchVault}</kbd>
+                {platformShortcuts.searchVault && (
+                  <kbd aria-hidden="true">{platformShortcuts.searchVault}</kbd>
+                )}
               </button>
               {isVaultSearchOpen && (
                 <form
@@ -1764,27 +1879,32 @@ const App = (): React.JSX.Element => {
             </div>
             <div className="sidebar-commands" aria-label="Vault commands">
               <button
-                title={`Quick open (${platformShortcuts.quickOpen})`}
+                aria-keyshortcuts={ariaKeys("quickOpen")}
+                title={withShortcut("Quick open", platformShortcuts.quickOpen)}
                 type="button"
                 onClick={() => setIsQuickOpen(true)}
               >
                 <Icon name="search" />
                 Quick open
-                <kbd>{platformShortcuts.quickOpen}</kbd>
+                {platformShortcuts.quickOpen && (
+                  <kbd aria-hidden="true">{platformShortcuts.quickOpen}</kbd>
+                )}
               </button>
               <button
+                aria-keyshortcuts={ariaKeys("back")}
                 aria-label="Back"
                 disabled={historyIndex <= 0}
-                title={`Back (${platformShortcuts.back})`}
+                title={withShortcut("Back", platformShortcuts.back)}
                 type="button"
                 onClick={() => navigateHistory(-1)}
               >
                 <Icon name="back" />
               </button>
               <button
+                aria-keyshortcuts={ariaKeys("forward")}
                 aria-label="Forward"
                 disabled={historyIndex >= history.length - 1}
-                title={`Forward (${platformShortcuts.forward})`}
+                title={withShortcut("Forward", platformShortcuts.forward)}
                 type="button"
                 onClick={() => navigateHistory(1)}
               >
@@ -1830,7 +1950,11 @@ const App = (): React.JSX.Element => {
               <p className="section-label">LIBRARY</p>
               <button
                 aria-current={workspaceView === "changes" ? "page" : undefined}
-                title={`Review changed Markdown notes (${platformShortcuts.changes})`}
+                aria-keyshortcuts={ariaKeys("changes")}
+                title={withShortcut(
+                  "Review changed Markdown notes",
+                  platformShortcuts.changes,
+                )}
                 type="button"
                 onClick={() => setWorkspaceView("changes")}
               >
@@ -1841,29 +1965,43 @@ const App = (): React.JSX.Element => {
                     {changedPaths.size}
                   </span>
                 )}
-                <kbd>{platformShortcuts.changes}</kbd>
+                {platformShortcuts.changes && (
+                  <kbd aria-hidden="true">{platformShortcuts.changes}</kbd>
+                )}
               </button>
               <button
                 aria-current={workspaceView === "graph" ? "page" : undefined}
-                title={`Open global graph (${platformShortcuts.globalGraph})`}
+                aria-keyshortcuts={ariaKeys("globalGraph")}
+                title={withShortcut(
+                  "Open global graph",
+                  platformShortcuts.globalGraph,
+                )}
                 type="button"
                 onClick={() => void openLinkGraph()}
               >
                 <Icon name="graph" />
                 Graph
-                <kbd>{platformShortcuts.globalGraph}</kbd>
+                {platformShortcuts.globalGraph && (
+                  <kbd aria-hidden="true">{platformShortcuts.globalGraph}</kbd>
+                )}
               </button>
               <button
                 aria-current={
                   workspaceView === "connections" ? "page" : undefined
                 }
-                title={`Open vault connections (${platformShortcuts.connections})`}
+                aria-keyshortcuts={ariaKeys("connections")}
+                title={withShortcut(
+                  "Open vault connections",
+                  platformShortcuts.connections,
+                )}
                 type="button"
                 onClick={() => setWorkspaceView("connections")}
               >
                 <Icon name="connections" />
                 Connections
-                <kbd>{platformShortcuts.connections}</kbd>
+                {platformShortcuts.connections && (
+                  <kbd aria-hidden="true">{platformShortcuts.connections}</kbd>
+                )}
               </button>
               {can.chooseVault && (
                 <button
@@ -1942,26 +2080,31 @@ const App = (): React.JSX.Element => {
             aria-label="Workspace controls"
           >
             <button
+              aria-keyshortcuts={ariaKeys("quickOpen")}
               type="button"
               onClick={() => setIsQuickOpen(true)}
-              title={`Quick open (${platformShortcuts.quickOpen})`}
+              title={withShortcut("Quick open", platformShortcuts.quickOpen)}
             >
               Quick open
-              <kbd>{platformShortcuts.quickOpen}</kbd>
+              {platformShortcuts.quickOpen && (
+                <kbd aria-hidden="true">{platformShortcuts.quickOpen}</kbd>
+              )}
             </button>
             <button
+              aria-keyshortcuts={ariaKeys("back")}
               type="button"
               disabled={historyIndex <= 0}
               onClick={() => navigateHistory(-1)}
-              title={`Back (${platformShortcuts.back})`}
+              title={withShortcut("Back", platformShortcuts.back)}
             >
               Back
             </button>
             <button
+              aria-keyshortcuts={ariaKeys("forward")}
               type="button"
               disabled={historyIndex >= history.length - 1}
               onClick={() => navigateHistory(1)}
-              title={`Forward (${platformShortcuts.forward})`}
+              title={withShortcut("Forward", platformShortcuts.forward)}
             >
               Forward
             </button>
@@ -1970,7 +2113,7 @@ const App = (): React.JSX.Element => {
                 aria-expanded={isConnectionsOpen}
                 type="button"
                 onClick={() => setIsConnectionsOpen((current) => !current)}
-                title="Toggle connections (Cmd+Shift+B)"
+                title="Toggle connections"
               >
                 Connections
               </button>
@@ -2390,7 +2533,11 @@ const App = (): React.JSX.Element => {
                   {document.kind === "markdown" && (
                     <button
                       aria-expanded={isFindOpen}
-                      title={`Find in file (${platformShortcuts.findInFile}) — keeps Reading preview open`}
+                      aria-keyshortcuts={ariaKeys("findInFile")}
+                      title={`${withShortcut(
+                        "Find in file",
+                        platformShortcuts.findInFile,
+                      )} — keeps Reading preview open`}
                       type="button"
                       onClick={() => {
                         setIsFindOpen(true);
@@ -2398,7 +2545,11 @@ const App = (): React.JSX.Element => {
                       }}
                     >
                       Find
-                      <kbd>{platformShortcuts.findInFile}</kbd>
+                      {platformShortcuts.findInFile && (
+                        <kbd aria-hidden="true">
+                          {platformShortcuts.findInFile}
+                        </kbd>
+                      )}
                     </button>
                   )}
                   {document.kind === "markdown" && (
@@ -2410,7 +2561,10 @@ const App = (): React.JSX.Element => {
                       <button
                         aria-pressed={viewMode === "preview"}
                         className={viewMode === "preview" ? "active" : ""}
-                        title={`Read (${platformShortcuts.toggleReadEdit})`}
+                        title={withShortcut(
+                          "Read",
+                          platformShortcuts.toggleReadEdit,
+                        )}
                         type="button"
                         onClick={() => setViewMode("preview")}
                       >
@@ -2419,7 +2573,10 @@ const App = (): React.JSX.Element => {
                       <button
                         aria-pressed={viewMode === "editor"}
                         className={viewMode === "editor" ? "active" : ""}
-                        title={`Edit (${platformShortcuts.toggleReadEdit})`}
+                        title={withShortcut(
+                          "Edit",
+                          platformShortcuts.toggleReadEdit,
+                        )}
                         type="button"
                         onClick={() => setViewMode("editor")}
                       >
@@ -2429,8 +2586,13 @@ const App = (): React.JSX.Element => {
                   )}
                   {document.kind === "markdown" && viewMode === "editor" && (
                     <button
+                      aria-keyshortcuts={ariaKeys("toggleEditorMode")}
                       aria-pressed={editorMode === "source"}
                       className="editor-mode-action"
+                      title={withShortcut(
+                        "Switch between assisted and raw Markdown",
+                        platformShortcuts.toggleEditorMode,
+                      )}
                       type="button"
                       onClick={() =>
                         setEditorMode(
@@ -2452,7 +2614,11 @@ const App = (): React.JSX.Element => {
                     <button
                       type="button"
                       onClick={() => editorRef.current?.openInsertMenu()}
-                      title="Insert Markdown block (Cmd+Shift+I)"
+                      aria-keyshortcuts={ariaKeys("insertBlock")}
+                      title={withShortcut(
+                        "Insert Markdown block",
+                        platformShortcuts.insertBlock,
+                      )}
                     >
                       Insert
                     </button>
@@ -2468,14 +2634,22 @@ const App = (): React.JSX.Element => {
                   )}
                   {hasTextContent(document.kind) && (
                     <button
-                      aria-label={`Copy document content (${platformShortcuts.copyContent})`}
-                      title={`Copy document content (${platformShortcuts.copyContent})`}
+                      aria-keyshortcuts={ariaKeys("copyContent")}
+                      aria-label="Copy document content"
+                      title={withShortcut(
+                        "Copy document content",
+                        platformShortcuts.copyContent,
+                      )}
                       type="button"
                       onClick={() => void copyDocumentContent()}
                       disabled={isCopying}
                     >
                       {copied ? "Copied!" : isCopying ? "Copying…" : "Copy"}
-                      <kbd>{platformShortcuts.copyContent}</kbd>
+                      {platformShortcuts.copyContent && (
+                        <kbd aria-hidden="true">
+                          {platformShortcuts.copyContent}
+                        </kbd>
+                      )}
                     </button>
                   )}
                   {can.exportPdf && hasTextContent(document.kind) && (
@@ -2573,7 +2747,12 @@ const App = (): React.JSX.Element => {
                       : "Type to search"}
                   </span>
                   <button
+                    aria-keyshortcuts={ariaKeys("findPrevious")}
                     aria-label="Previous match"
+                    title={withShortcut(
+                      "Previous match",
+                      platformShortcuts.findPrevious,
+                    )}
                     type="button"
                     onClick={() => moveFind(-1)}
                     disabled={findPositionsInDocument.length === 0}
@@ -2581,7 +2760,12 @@ const App = (): React.JSX.Element => {
                     ↑
                   </button>
                   <button
+                    aria-keyshortcuts={ariaKeys("findNext")}
                     aria-label="Next match"
+                    title={withShortcut(
+                      "Next match",
+                      platformShortcuts.findNext,
+                    )}
                     type="submit"
                     disabled={findPositionsInDocument.length === 0}
                   >

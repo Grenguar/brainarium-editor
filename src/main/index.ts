@@ -1,14 +1,6 @@
 import path from "node:path";
 
-import {
-  app,
-  BrowserWindow,
-  clipboard,
-  dialog,
-  ipcMain,
-  nativeImage,
-  shell,
-} from "electron";
+import { app, clipboard, dialog, ipcMain, nativeImage, shell } from "electron";
 import squirrelStartup from "electron-squirrel-startup";
 
 import { CloudSyncService, deviceIdFor } from "../core/cloud-sync-service";
@@ -27,15 +19,16 @@ import type {
 } from "../shared/contracts/vault";
 import { exportDocumentToPdf } from "./export/document-pdf-export";
 import { validatedExternalUrl } from "../shared/external-links";
+import { DesktopShell } from "./shell/desktop-shell";
 
 declare const MAIN_WINDOW_WEBPACK_ENTRY: string;
 declare const MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY: string;
 
-let mainWindow: BrowserWindow | undefined;
 let vaultContext: VaultContext | undefined;
 let cloudSyncService: CloudSyncService | undefined;
 
 const appDescription = "A local-first editor for the files you already trust.";
+const helpUrl = "https://github.com/Grenguar/brainarium-editor#readme";
 
 const appInfo = (): BrainariumAppInfo => ({
   capabilities: {
@@ -87,9 +80,9 @@ const vaults = (): VaultContext => {
     },
     {
       graphChanged: (graph) =>
-        mainWindow?.webContents.send("vault:graphChanged", graph),
+        currentWindow()?.webContents.send("vault:graphChanged", graph),
       vaultChanged: (snapshot) => {
-        mainWindow?.webContents.send("vault:changed", snapshot);
+        currentWindow()?.webContents.send("vault:changed", snapshot);
         cloudSync().localChanged(snapshot.rootPath);
       },
     },
@@ -107,7 +100,7 @@ const cloudSync = (): CloudSyncService => {
     deviceId: deviceIdFor(app.getPath("userData")),
     onStatus: (root: string, status: CloudSyncStatus) => {
       if (root === vaults().active?.rootPath) {
-        mainWindow?.webContents.send("cloudSync:status", status);
+        currentWindow()?.webContents.send("cloudSync:status", status);
       }
     },
     trash: (absolutePath) => shell.trashItem(absolutePath),
@@ -121,30 +114,27 @@ const activeVaultRoot = (): string => {
   return root;
 };
 
-const createWindow = (): void => {
-  mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 960,
-    minHeight: 600,
-    title: `${app.getName()} ${app.getVersion()}`,
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,
-    },
-  });
+/**
+ * The native shell owns the one main window: frame, menu, context menu,
+ * appearance, and drops (see `./shell`). The vault core reaches the window
+ * only through `currentWindow()`.
+ */
+const desktopShell = new DesktopShell({
+  helpUrl,
+  preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,
+  vaults: () => vaults(),
+});
 
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  mainWindow.webContents.on("will-navigate", (event) => {
+function currentWindow() {
+  return desktopShell.mainWindow;
+}
+
+const createWindow = (): void => {
+  const window = desktopShell.createWindow(MAIN_WINDOW_WEBPACK_ENTRY);
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-navigate", (event) => {
     event.preventDefault();
   });
-
-  mainWindow.on("closed", () => {
-    mainWindow = undefined;
-  });
-  void mainWindow.loadURL(MAIN_WINDOW_WEBPACK_ENTRY);
 };
 
 ipcMain.handle("vault:choose", async (): Promise<unknown> => {
@@ -158,10 +148,9 @@ ipcMain.handle("vault:choose", async (): Promise<unknown> => {
     return { cancelled: true };
   }
 
-  return {
-    cancelled: false,
-    snapshot: await vaults().openVault(result.filePaths[0]),
-  };
+  const snapshot = await vaults().openVault(result.filePaths[0]);
+  desktopShell.refreshMenu();
+  return { cancelled: false, snapshot };
 });
 
 /**
@@ -180,10 +169,11 @@ app.on("open-file", (event, filePath) => {
 });
 
 async function deliverPendingOpen(): Promise<void> {
-  if (!rendererReady || !mainWindow) return;
+  if (!rendererReady || !currentWindow()) return;
   for (const filePath of pendingOpenPaths.splice(0)) {
     const opened = await vaults().resolveFileOpen(filePath);
-    if (opened) mainWindow?.webContents.send("vault:openedDocument", opened);
+    if (opened)
+      currentWindow()?.webContents.send("vault:openedDocument", opened);
   }
 }
 
@@ -232,9 +222,11 @@ ipcMain.handle("vault:saveSession", (_event, session: unknown) =>
 
 ipcMain.handle("vault:listRecent", () => vaults().listRecent());
 
-ipcMain.handle("vault:openRecent", (_event, id: unknown) =>
-  vaults().openRecent(id),
-);
+ipcMain.handle("vault:openRecent", async (_event, id: unknown) => {
+  const snapshot = await vaults().openRecent(id);
+  desktopShell.refreshMenu();
+  return snapshot;
+});
 
 ipcMain.handle("document:save", (_event, input: unknown) =>
   vaults().saveDocument(input),
@@ -257,7 +249,11 @@ ipcMain.handle(
     if (!activeVault || !isDocumentExportRequest(request)) {
       throw new Error("Open a document before exporting it to PDF.");
     }
-    return exportDocumentToPdf(activeVault, request.relativePath, mainWindow);
+    return exportDocumentToPdf(
+      activeVault,
+      request.relativePath,
+      currentWindow(),
+    );
   },
 );
 
@@ -361,18 +357,22 @@ const applyDevDockIcon = () => {
 
 app.whenReady().then(() => {
   applyDevDockIcon();
+  // macOS prints `version` in parentheses after the application version and
+  // falls back to the bundle's build number, which is the same 0.x.y; an
+  // empty string keeps the panel to a single "Version 0.x.y".
   app.setAboutPanelOptions({
     applicationName: app.getName(),
     applicationVersion: app.getVersion(),
     copyright: "Copyright © 2026 Brainarium contributors",
-    version: `v${app.getVersion()}`,
+    version: "",
   });
   vaults();
   void cloudSync().start();
+  desktopShell.install();
   createWindow();
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+    if (!currentWindow()) {
       createWindow();
     }
   });

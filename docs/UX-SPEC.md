@@ -177,16 +177,28 @@ Themes style Brainarium-owned semantic classes/data attributes. Do not copy Typo
 
 ## Keyboard baseline
 
-| Action | Shortcut |
-|---|---|
-| Quick Open | `Cmd+P` |
-| Agent prompt | `Cmd+K` |
-| Reading / Editing | `Cmd+E` |
-| Assisted / Raw Source | `Cmd+Shift+M` |
-| Toggle sidebar | `Cmd+Shift+L` |
-| Toggle connections | `Cmd+Shift+B` |
-| Bold / Italic | `Cmd+B` / `Cmd+I` |
-| Save now | `Cmd+S` |
+| Action | macOS | Windows / Linux |
+|---|---|---|
+| Open vault | `Cmd+O` | `Ctrl+O` |
+| Quick Open | `Cmd+P` | `Ctrl+P` |
+| Agent prompt | `Cmd+K` | `Ctrl+K` |
+| Reading / Editing | `Cmd+E` | `Ctrl+E` |
+| Assisted / Raw Source | `Cmd+Shift+M` | `Ctrl+Shift+M` |
+| Toggle sidebar | `Ctrl+Cmd+S` (desktop app also `Cmd+Shift+L`) | `Ctrl+Shift+L` |
+| Find / Find next / Find previous | `Cmd+F` / `Cmd+G` / `Cmd+Shift+G` | `Ctrl+F` / `Ctrl+G` / `Ctrl+Shift+G` |
+| Search vault | `Cmd+Shift+F` | `Ctrl+Shift+F` |
+| Graph | `Cmd+Option+G` | `Ctrl+Alt+G` |
+| Connections | `Cmd+Shift+Option+G` | `Ctrl+Shift+Alt+G` |
+| Changes | `Cmd+Shift+U` | `Ctrl+Shift+U` |
+| Back / Forward | `Cmd+[` / `Cmd+]` (also `Option+←/→` outside text) | `Alt+←` / `Alt+→` (outside text) |
+| Copy selection / whole document | `Cmd+C` (selection only) / `Cmd+Shift+C` | `Ctrl+C` / `Ctrl+Shift+C` |
+| Bold / Italic | `Cmd+B` / `Cmd+I` | `Ctrl+B` / `Ctrl+I` |
+| Save now | `Cmd+S` | `Ctrl+S` |
+
+In the desktop app every shortcut above also has an application-menu item; the
+menu and the key run the same renderer action. Text fields and the editor keep
+`Option+←/→` and `Cmd+[`/`Cmd+]` for text editing. Touch-only devices (iPhone,
+iPad without a trackpad) show no shortcut hints.
 
 Shortcuts are provisional and must be checked for macOS/editor conflicts during the UX spike.
 

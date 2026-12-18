@@ -1,4 +1,5 @@
 import type { CloudLinkRequest, CloudSyncStatus } from "./cloud-sync";
+import type { DesktopShellApi } from "./desktop-shell";
 import type {
   BrainariumAppInfo,
   DocumentExportRequest,
@@ -64,4 +65,6 @@ export type BrainariumApi = {
   reviewStates(): Promise<DocumentReviewState[]>;
   readDocument(relativePath: string): Promise<VaultDocumentContent>;
   saveDocument(input: DocumentSaveInput): Promise<DocumentSaveResult>;
+  /** The native window and menu; only the desktop app has one. */
+  desktopShell?: DesktopShellApi;
 };

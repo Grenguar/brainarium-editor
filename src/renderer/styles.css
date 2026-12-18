@@ -2659,3 +2659,94 @@ kbd {
     display: none;
   }
 }
+
+/* ==========================================================================
+ * Electron macOS window chrome
+ *
+ * Applies only in the desktop app on macOS: `menu-actions.ts` sets
+ * `html.is-electron.platform-darwin` before the first paint and toggles
+ * `html.is-fullscreen`. The title bar is hidden-inset, so the traffic lights
+ * float over the sidebar; a fixed strip drags the window; the sidebar shows
+ * the window's vibrant material while the reading pane stays opaque.
+ * ======================================================================== */
+.window-drag-strip {
+  display: none;
+}
+
+html.is-electron.platform-darwin .window-drag-strip {
+  -webkit-app-region: drag;
+  display: block;
+  height: 2.75rem;
+  inset: 0 0 auto;
+  pointer-events: none;
+  position: fixed;
+}
+
+/* Controls under the strip stay clickable: they are carved out of the drag
+ * region, which follows document order after the strip. */
+html.is-electron.platform-darwin
+  :is(
+    a,
+    button,
+    input,
+    label,
+    select,
+    summary,
+    textarea,
+    [contenteditable],
+    [role="button"],
+    [role="dialog"],
+    [role="menu"],
+    .cm-editor
+  ) {
+  -webkit-app-region: no-drag;
+}
+
+/* Room for the traffic lights above the sidebar's first row. */
+html.is-electron.platform-darwin .vault-sidebar,
+html.is-electron.platform-darwin .vault-sidebar.is-collapsed {
+  padding-top: 3.25rem;
+}
+
+html.is-electron.platform-darwin .welcome-shell {
+  padding-top: max(3.25rem, clamp(2rem, 8vw, 9rem));
+}
+
+/* Full screen hides the traffic lights and the title bar with them. */
+html.is-electron.platform-darwin.is-fullscreen .window-drag-strip {
+  display: none;
+}
+
+html.is-electron.platform-darwin.is-fullscreen .vault-sidebar {
+  padding-top: 2.25rem;
+}
+
+html.is-electron.platform-darwin.is-fullscreen .vault-sidebar.is-collapsed {
+  padding-top: 1rem;
+}
+
+/* Vibrancy: the page is transparent where the sidebar is, so the window's
+ * sidebar material (which follows the native appearance) shows through.
+ * Every other surface stays opaque. */
+html.is-electron.platform-darwin,
+html.is-electron.platform-darwin body {
+  background: transparent;
+}
+
+html.is-electron.platform-darwin .welcome-shell {
+  background: var(--br-bg, #e7e4da);
+}
+
+@media (min-width: 861px) and (prefers-reduced-transparency: no-preference) {
+  html.is-electron.platform-darwin .vault-shell {
+    background: transparent;
+  }
+
+  html.is-electron.platform-darwin .vault-shell .vault-sidebar {
+    background: transparent;
+  }
+
+  html.is-electron.platform-darwin .vault-shell .document-workspace {
+    background: var(--br-bg);
+  }
+}
