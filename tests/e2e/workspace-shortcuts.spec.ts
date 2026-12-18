@@ -183,7 +183,9 @@ test("keeps search focused, copies plain source, and restores the reading worksp
     element.dispatchEvent(new Event("scroll"));
   });
   await page.waitForTimeout(250);
-  await page.keyboard.press("Meta+R");
+  // Packaged builds have no Reload menu item, so reload the page directly;
+  // the scroll position was saved when the workspace scrolled.
+  await page.reload();
   await expect(
     page.getByRole("heading", { name: "Reading source" }),
   ).toBeVisible();
@@ -401,6 +403,207 @@ test("exports a vault document to a PDF the user chooses a location for", async 
       { timeout: 20_000 },
     )
     .toBe("%PDF-");
+});
+
+test("runs the native menu and the macOS shortcuts without hijacking text editing", async () => {
+  if (!page || !application) throw new Error("Brainarium did not launch.");
+
+  await expect
+    .poll(() =>
+      page?.evaluate(() => [...document.documentElement.classList].sort()),
+    )
+    .toEqual(expect.arrayContaining(["is-electron", "platform-darwin"]));
+
+  // A full application menu replaces Electron's default one.
+  const menuLabels = await application.evaluate(({ Menu }) =>
+    Menu.getApplicationMenu()?.items.map((item) => item.label),
+  );
+  expect(menuLabels).toEqual([
+    "Brainarium",
+    "File",
+    "Edit",
+    "View",
+    "Window",
+    "Help",
+  ]);
+  const menuItem = (id: string) =>
+    application?.evaluate(({ Menu }, itemId) => {
+      const item = Menu.getApplicationMenu()?.getMenuItemById(itemId);
+      return item
+        ? {
+            accelerator: item.accelerator,
+            checked: item.checked,
+            enabled: item.enabled,
+            label: item.label,
+          }
+        : undefined;
+    }, id);
+  expect(await menuItem("toggleDevTools")).toBe(undefined);
+
+  await page.getByRole("button", { name: "reading.md" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Reading source" }),
+  ).toBeVisible();
+  await expect.poll(() => menuItem("save")).toMatchObject({ enabled: false });
+  await expect
+    .poll(() => menuItem("findNext"))
+    .toMatchObject({ accelerator: "CmdOrCtrl+G", enabled: true });
+
+  // The window title and proxy icon follow the open document.
+  const readingPath = path.join(await realpath(fixtureRoot), "reading.md");
+  await expect
+    .poll(() =>
+      application?.evaluate(({ BrowserWindow }) => {
+        const window = BrowserWindow.getAllWindows()[0];
+        return {
+          file: window.getRepresentedFilename(),
+          title: window.getTitle(),
+        };
+      }),
+    )
+    .toEqual({ file: readingPath, title: "reading" });
+
+  // The native appearance follows the in-app theme (night, from the first test).
+  await expect
+    .poll(() =>
+      application?.evaluate(({ nativeTheme }) => nativeTheme.themeSource),
+    )
+    .toBe("dark");
+
+  // Shortcut hints move out of accessible names into aria-keyshortcuts.
+  const copyButton = page.getByRole("button", {
+    exact: true,
+    name: "Copy document content",
+  });
+  await expect(copyButton).toHaveAttribute("aria-keyshortcuts", "Meta+Shift+C");
+  await expect(copyButton).toHaveAttribute(
+    "title",
+    "Copy document content (⇧⌘C)",
+  );
+
+  // ⌘C with nothing selected leaves the clipboard alone.
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(async () => {
+    window.getSelection()?.removeAllRanges();
+    (document.activeElement as HTMLElement | null)?.blur();
+    await navigator.clipboard.writeText("clipboard sentinel");
+  });
+  await page.keyboard.press("Meta+C");
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    "clipboard sentinel",
+  );
+
+  // ⌘G and ⇧⌘G belong to Find; they never open the graph.
+  await page.keyboard.press("Meta+F");
+  const find = page.getByRole("searchbox", { name: "Find in file" });
+  await expect(find).toBeFocused();
+  await find.fill("needle");
+  await page.keyboard.press("Meta+G");
+  await page.keyboard.press("Meta+G");
+  await page.keyboard.press("Meta+Shift+G");
+  await expect(find).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Vault graph" })).toHaveCount(
+    0,
+  );
+
+  // ⌥← inside a text field moves the caret, not the history.
+  await page.getByRole("button", { name: "skills-lock.json" }).click();
+  await page.getByRole("button", { name: "reading.md" }).click();
+  await page.keyboard.press("Meta+F");
+  await expect(find).toBeFocused();
+  await find.press("Alt+ArrowLeft");
+  await expect(
+    page.getByRole("heading", { name: "Reading source" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // ⌘[ outside text goes back through the documents opened from the tree.
+  await page.evaluate(() =>
+    (document.activeElement as HTMLElement | null)?.blur(),
+  );
+  await page.keyboard.press("Meta+BracketLeft");
+  await expect(page.locator(".document-source")).toContainText(
+    "dark theme fixture",
+  );
+  await page.keyboard.press("Meta+BracketRight");
+  await expect(
+    page.getByRole("heading", { name: "Reading source" }),
+  ).toBeVisible();
+
+  // ⌥⌘G opens the graph and ⇧⌥⌘G the vault connections.
+  await page.keyboard.press("Meta+Alt+G");
+  await expect(
+    page.getByRole("heading", { name: "Vault graph" }),
+  ).toBeVisible();
+  await page.keyboard.press("Meta+Alt+Shift+G");
+  await expect(
+    page.getByRole("heading", { exact: true, name: "Connections" }),
+  ).toBeVisible();
+
+  // A menu click runs the same action as the shortcut.
+  await application.evaluate(({ Menu }) => {
+    Menu.getApplicationMenu()?.getMenuItemById("showChanges")?.click();
+  });
+  await expect(page.getByRole("region", { name: "Changes" })).toBeVisible();
+  await expect
+    .poll(() => menuItem("showChanges"))
+    .toMatchObject({ checked: true });
+
+  // ⌃⌘S hides and shows the sidebar; the menu item follows.
+  const sidebar = page.locator(".vault-sidebar");
+  await page.keyboard.press("Control+Meta+S");
+  await expect(sidebar).toHaveClass(/is-collapsed/);
+  await expect
+    .poll(() => menuItem("toggleSidebar"))
+    .toMatchObject({ label: "Show Sidebar" });
+  await page.keyboard.press("Control+Meta+S");
+  await expect(sidebar).not.toHaveClass(/is-collapsed/);
+});
+
+test("opens a file dropped from disk and refuses files built in script", async () => {
+  if (!page) throw new Error("Brainarium did not launch.");
+
+  await page.getByRole("button", { name: "skills-lock.json" }).click();
+  await expect(page.locator(".document-source")).toBeVisible();
+
+  // A file the page builds itself has no path on disk, so nothing opens.
+  await page.evaluate(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["# planted"], "planted.md"));
+    window.dispatchEvent(
+      new DragEvent("drop", { cancelable: true, dataTransfer: transfer }),
+    );
+  });
+  await expect(page.getByRole("alert")).toContainText(
+    "Brainarium opens a folder as a vault",
+  );
+
+  // A file chosen from disk carries its path, like one dropped from Finder.
+  await page.evaluate(() => {
+    const input = document.createElement("input");
+    input.id = "e2e-drop-source";
+    input.type = "file";
+    input.hidden = true;
+    document.body.append(input);
+  });
+  await page
+    .locator("#e2e-drop-source")
+    .setInputFiles(path.join(fixtureRoot, "reading.md"));
+  await page.evaluate(() => {
+    const input = document.getElementById(
+      "e2e-drop-source",
+    ) as HTMLInputElement;
+    const transfer = new DataTransfer();
+    if (input.files?.[0]) transfer.items.add(input.files[0]);
+    window.dispatchEvent(
+      new DragEvent("drop", { cancelable: true, dataTransfer: transfer }),
+    );
+    input.remove();
+  });
+  await expect(
+    page.getByRole("heading", { name: "Reading source" }),
+  ).toBeVisible();
 });
 
 // Appended last on purpose: marking every note reviewed clears the change

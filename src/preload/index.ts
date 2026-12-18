@@ -1,10 +1,20 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 import type { BrainariumApi, ChooseVaultResult } from "../shared/contracts/api";
 import type {
   CloudLinkRequest,
   CloudSyncStatus,
 } from "../shared/contracts/cloud-sync";
+import {
+  type DesktopShellApi,
+  type DesktopShellState,
+  type DesktopWindowState,
+  type DroppedItemResult,
+  type MenuCommand,
+  type NativeThemeSource,
+  isDesktopWindowState,
+  isMenuCommand,
+} from "../shared/contracts/desktop-shell";
 import type {
   BrainariumAppInfo,
   DocumentExportRequest,
@@ -27,7 +37,51 @@ import type {
   VaultSnapshot,
 } from "../shared/contracts/vault";
 
+/**
+ * The native shell. Messages from main are checked again here, so the page
+ * only ever sees an allowlisted menu command or a well-formed window state.
+ */
+const desktopShell: DesktopShellApi = {
+  platform: process.platform,
+  onMenuCommand: (callback: (command: MenuCommand) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, command: unknown) => {
+      if (isMenuCommand(command)) callback(command);
+    };
+    ipcRenderer.on("shell:menuCommand", listener);
+    return () => ipcRenderer.removeListener("shell:menuCommand", listener);
+  },
+  onWindowState: (
+    callback: (state: DesktopWindowState) => void,
+  ): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: unknown) => {
+      if (isDesktopWindowState(state)) callback(state);
+    };
+    ipcRenderer.on("shell:windowState", listener);
+    return () => ipcRenderer.removeListener("shell:windowState", listener);
+  },
+  openDroppedItem: (file: File): Promise<DroppedItemResult> => {
+    // Only a file the OS dropped has a path; one built in script returns "".
+    // The path goes straight to main and never back into the page.
+    const droppedPath = (() => {
+      try {
+        return webUtils.getPathForFile(file);
+      } catch {
+        return "";
+      }
+    })();
+    if (!droppedPath) return Promise.resolve({ kind: "unsupported" });
+    return ipcRenderer.invoke("shell:openDropped", droppedPath);
+  },
+  setNativeTheme: (source: NativeThemeSource): void => {
+    ipcRenderer.send("shell:nativeTheme", source);
+  },
+  setShellState: (state: DesktopShellState): void => {
+    ipcRenderer.send("shell:state", state);
+  },
+};
+
 const api: BrainariumApi = {
+  desktopShell,
   appInfo: (): Promise<BrainariumAppInfo> => ipcRenderer.invoke("app:info"),
   chooseVault: (): Promise<ChooseVaultResult> =>
     ipcRenderer.invoke("vault:choose"),

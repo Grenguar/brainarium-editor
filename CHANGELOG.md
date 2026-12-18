@@ -15,8 +15,18 @@ All notable Brainarium changes are documented here, following the structure of [
 - Sync any folder you open in the desktop app with a cloud vault: choose *Sync with cloud…*, point it at your Brainarium server, and pick or create a vault. Edits flow both ways every half minute and shortly after you save; when a file changed on both sides, both texts are kept and the local one is saved as a conflict copy. A deletion only carries over when the other side was unchanged, and the desktop app moves such files to the Trash.
 - Mark conflict copies left by Syncthing (`note.sync-conflict-….md`) in the file tree, and show which device wrote one with a link back to the original. Brainarium never merges or deletes these copies for you.
 
+- A native macOS shell for the desktop app: a full menu bar (File, Edit, View, Window, Help) whose items run the same actions as their shortcuts and enable only when they apply, including Open Recent and Find Next/Previous; a native right-click menu with spelling suggestions, Look Up, Cut, Copy, and Paste in the editor and selected text; a hidden title bar with the window controls over a translucent sidebar; the open document's name and unsaved-changes dot in the window; and dropping a folder (opens it as a vault) or a supported file onto the window.
+- The desktop window reopens at its last size, position, and maximized or full-screen state, kept on a connected display, and no longer flashes before its first paint.
+
+### Changed
+
+- Keyboard shortcuts follow macOS conventions. **Back/Forward** is now <kbd>⌘[</kbd>/<kbd>⌘]</kbd> (<kbd>Alt+←</kbd>/<kbd>Alt+→</kbd> on Windows and Linux); <kbd>⌥←</kbd>/<kbd>⌥→</kbd> still work outside text but no longer steal word navigation in text fields or the editor. <kbd>⌘G</kbd>/<kbd>⇧⌘G</kbd> are now **Find Next/Previous**; **Graph** moved to <kbd>⌥⌘G</kbd> and **Connections** to <kbd>⇧⌥⌘G</kbd> (<kbd>Ctrl+Alt+G</kbd>/<kbd>Ctrl+Shift+Alt+G</kbd> elsewhere). **Toggle sidebar** is <kbd>⌃⌘S</kbd>; <kbd>⇧⌘L</kbd> remains an alias in the desktop app only.
+- Shortcut hints render as symbols in every tooltip, are exposed to assistive technology through `aria-keyshortcuts` instead of button names, and are hidden on touch-only iPhone and iPad.
+
 ### Fixed
 
+- <kbd>⌘C</kbd> with nothing selected no longer replaces the clipboard with the whole document; copying the whole file stays on <kbd>⇧⌘C</kbd>.
+- The About panel shows the version once.
 - Serialize review-store writes so a watcher reconciliation can no longer overwrite a note you just marked reviewed.
 - Open large vaults without a long unresponsive pause. Review reconciliation no longer blocks the vault from opening, skips notes whose modification time and size are unchanged instead of re-reading every file, and keeps one copy of an unchanged note's text rather than two. Overlapping watcher reconciliations now collapse into a single pass, so a vault edited by other tools cannot build a backlog of scans.
 
