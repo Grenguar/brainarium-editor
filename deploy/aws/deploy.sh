@@ -21,7 +21,7 @@ read -r -a EXTRA <<<"${PARAMETERS:-}"
 cfn_deploy() {
   aws cloudformation deploy --region "$REGION" --stack-name "$STACK" \
     --template-file "$TEMPLATE" --capabilities CAPABILITY_IAM \
-    --no-fail-on-empty-changeset --parameter-overrides "$@" "${EXTRA[@]}"
+    --no-fail-on-empty-changeset --parameter-overrides "$@" ${EXTRA[@]+"${EXTRA[@]}"}
 }
 
 output() {

@@ -42,11 +42,30 @@ Parameters:
     Type: String
     Default: /brainarium/mcp_tokens
     Description: SSM SecureString with the MCP token grants as JSON (hashes only; "[]" for none).
+  ExistingVpcId:
+    Type: String
+    Default: ""
+    Description: >
+      Leave empty to create a dedicated VPC. Set it (with ExistingSubnetA/B) to
+      run in an existing VPC whose subnets route 0.0.0.0/0 to an internet
+      gateway, for example when the account is at its VPC limit.
+  ExistingSubnetA:
+    Type: String
+    Default: ""
+    Description: A public subnet of ExistingVpcId.
+  ExistingSubnetB:
+    Type: String
+    Default: ""
+    Description: A second public subnet of ExistingVpcId, in another Availability Zone.
+
+Conditions:
+  CreateNetwork: !Equals [!Ref ExistingVpcId, ""]
 
 Resources:
   # ---- Network: public subnets without a NAT gateway. The task's public IPv4
   # is for outbound traffic (Tailscale, ECR, AWS APIs); nothing may connect in.
   Vpc:
+    Condition: CreateNetwork
     Type: AWS::EC2::VPC
     Properties:
       CidrBlock: 10.47.0.0/24
@@ -55,17 +74,20 @@ Resources:
       Tags: [{ Key: Name, Value: brainarium }]
 
   InternetGateway:
+    Condition: CreateNetwork
     Type: AWS::EC2::InternetGateway
     Properties:
       Tags: [{ Key: Name, Value: brainarium }]
 
   GatewayAttachment:
+    Condition: CreateNetwork
     Type: AWS::EC2::VPCGatewayAttachment
     Properties:
       VpcId: !Ref Vpc
       InternetGatewayId: !Ref InternetGateway
 
   SubnetA:
+    Condition: CreateNetwork
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
@@ -74,6 +96,7 @@ Resources:
       Tags: [{ Key: Name, Value: brainarium-a }]
 
   SubnetB:
+    Condition: CreateNetwork
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
@@ -82,12 +105,14 @@ Resources:
       Tags: [{ Key: Name, Value: brainarium-b }]
 
   RouteTable:
+    Condition: CreateNetwork
     Type: AWS::EC2::RouteTable
     Properties:
       VpcId: !Ref Vpc
       Tags: [{ Key: Name, Value: brainarium }]
 
   DefaultRoute:
+    Condition: CreateNetwork
     Type: AWS::EC2::Route
     DependsOn: GatewayAttachment
     Properties:
@@ -96,12 +121,14 @@ Resources:
       GatewayId: !Ref InternetGateway
 
   SubnetARoutes:
+    Condition: CreateNetwork
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties:
       SubnetId: !Ref SubnetA
       RouteTableId: !Ref RouteTable
 
   SubnetBRoutes:
+    Condition: CreateNetwork
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties:
       SubnetId: !Ref SubnetB
@@ -111,7 +138,7 @@ Resources:
     Type: AWS::EC2::SecurityGroup
     Properties:
       GroupDescription: Brainarium task - no inbound; Tailscale is the only way in
-      VpcId: !Ref Vpc
+      VpcId: !If [CreateNetwork, !Ref Vpc, !Ref ExistingVpcId]
       SecurityGroupEgress:
         - IpProtocol: "-1"
           CidrIp: 0.0.0.0/0
@@ -120,7 +147,7 @@ Resources:
     Type: AWS::EC2::SecurityGroup
     Properties:
       GroupDescription: Brainarium S3 Files mount targets - NFS from the task only
-      VpcId: !Ref Vpc
+      VpcId: !If [CreateNetwork, !Ref Vpc, !Ref ExistingVpcId]
       SecurityGroupIngress:
         - IpProtocol: tcp
           FromPort: 2049
@@ -236,14 +263,14 @@ Resources:
     Type: AWS::S3Files::MountTarget
     Properties:
       FileSystemId: !GetAtt FileSystem.FileSystemId
-      SubnetId: !Ref SubnetA
+      SubnetId: !If [CreateNetwork, !Ref SubnetA, !Ref ExistingSubnetA]
       SecurityGroups: [!Ref MountTargetSecurityGroup]
 
   MountTargetB:
     Type: AWS::S3Files::MountTarget
     Properties:
       FileSystemId: !GetAtt FileSystem.FileSystemId
-      SubnetId: !Ref SubnetB
+      SubnetId: !If [CreateNetwork, !Ref SubnetB, !Ref ExistingSubnetB]
       SecurityGroups: [!Ref MountTargetSecurityGroup]
 
   # Every file operation runs as root through this access point, whatever the
@@ -465,7 +492,9 @@ Resources:
       NetworkConfiguration:
         AwsvpcConfiguration:
           AssignPublicIp: ENABLED
-          Subnets: [!Ref SubnetA, !Ref SubnetB]
+          Subnets:
+            - !If [CreateNetwork, !Ref SubnetA, !Ref ExistingSubnetA]
+            - !If [CreateNetwork, !Ref SubnetB, !Ref ExistingSubnetB]
           SecurityGroups: [!Ref TaskSecurityGroup]
       Tags: [{ Key: Project, Value: brainarium }]
 

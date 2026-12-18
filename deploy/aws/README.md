@@ -51,15 +51,25 @@ What this does **not** protect against is an agent you gave `rw` writing bad con
 Run everything from the repository root on your Mac, with `AWS_PROFILE=igor` and Docker running.
 
 1. **Tailnet policy.** Merge [`tailscale-policy.hujson`](tailscale-policy.hujson) in the admin console.
-2. **Tailscale auth.**
-   - Create an OAuth client in the admin console (Settings → OAuth clients) with the _Auth Keys → Write_ scope and the tag `tag:brainarium`.
-   - Store its secret in SSM. Type it at the prompt; do not paste it into chat or shell history:
+2. **Tailscale auth.** The key is used only for the node's first login; after that the node runs on its saved state. Use either:
+   - **An OAuth client** (does not expire): admin console → Settings → Trust credentials → OAuth client, with the _Auth Keys → Write_ scope and the tag `tag:brainarium`. Store its secret in SSM with a suffix:
 
      ```sh
      read -rs TS_SECRET && aws ssm put-parameter --profile igor --region eu-west-1 \
        --type SecureString --name /brainarium/ts_authkey \
        --value "${TS_SECRET}?ephemeral=false&preauthorized=true" && unset TS_SECRET
      ```
+
+   - **An auth key** (simpler, expires after at most 90 days): Settings → Keys → Generate auth key, _Reusable_ on, _Ephemeral_ off, tag `tag:brainarium`. Store it **without** a suffix:
+
+     ```sh
+     read -rs TS_KEY && aws ssm put-parameter --profile igor --region eu-west-1 \
+       --type SecureString --name /brainarium/ts_authkey --value "$TS_KEY" && unset TS_KEY
+     ```
+
+     An expired key matters only if the node's state is lost; then store a new one with `--overwrite`.
+
+   Type secrets at the prompt; do not paste them into chat or shell history.
 3. **MCP tokens.** Start with an empty list, then issue one token per agent host. Each script run prints the token once:
 
    ```sh
@@ -76,6 +86,12 @@ Run everything from the repository root on your Mac, with `AWS_PROFILE=igor` and
      ```
 
    - Run the same command again for every update. A redeploy restarts the task, which takes about a minute.
+   - If the region is at its VPC limit (5 by default), run in an existing VPC whose subnets route to an internet gateway, such as the default VPC. Pass the same `PARAMETERS` on every later run:
+
+     ```sh
+     PARAMETERS="ExistingVpcId=vpc-… ExistingSubnetA=subnet-… ExistingSubnetB=subnet-…" \
+       AWS_PROFILE=igor deploy/aws/deploy.sh
+     ```
 5. **Add a vault.**
    - Create one in the browser with _New vault_, or link a desktop folder with _Sync with cloud_.
    - To upload an existing vault in one go:
