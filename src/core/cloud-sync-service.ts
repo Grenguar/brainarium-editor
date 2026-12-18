@@ -42,6 +42,8 @@ export type CloudSyncServiceOptions = {
 };
 
 type Runtime = {
+  /** Cancels the pass in flight; set for each pass. */
+  abort?: AbortController;
   cache: VersionCache;
   debounce?: NodeJS.Timeout;
   rerun: boolean;
@@ -115,14 +117,21 @@ export class CloudSyncService {
     this.links[root] = { base: {}, origin, vault: request.vault };
     this.runtimes.delete(root);
     await this.save();
-    await this.syncNow(root);
-    return this.runtime(root).status;
+    // The first pass can take minutes on a large folder. Start it without
+    // waiting, so the panel shows progress and Stop syncing stays available.
+    const runtime = this.runtime(root);
+    void this.syncNow(root);
+    return runtime.status;
   }
 
   async unlink(root: string): Promise<CloudSyncStatus> {
     await this.load();
     const runtime = this.runtimes.get(root);
     clearTimeout(runtime?.debounce);
+    if (runtime) runtime.rerun = false;
+    // Stop a pass in flight after the file it is on, instead of waiting for
+    // the whole folder.
+    runtime?.abort?.abort();
     await runtime?.running;
     delete this.links[root];
     this.runtimes.delete(root);
@@ -142,25 +151,29 @@ export class CloudSyncService {
     );
   }
 
-  /** Runs one pass now, or right after the pass already running. */
+  /**
+   * Runs one pass now, or one more right after the pass already running, and
+   * resolves once the folder has caught up with that request.
+   */
   async syncNow(root: string): Promise<CloudSyncStatus> {
     await this.load();
     if (!this.links[root]) return { linked: false };
     const runtime = this.runtime(root);
-    if (runtime.running) {
-      runtime.rerun = true;
-      await runtime.running;
-      return runtime.status;
-    }
-    runtime.running = this.pass(root, runtime).finally(() => {
-      runtime.running = undefined;
-    });
+    if (runtime.running) runtime.rerun = true;
+    else runtime.running = this.passes(root, runtime);
     await runtime.running;
-    if (runtime.rerun) {
-      runtime.rerun = false;
-      return this.syncNow(root);
+    return this.links[root] ? runtime.status : { linked: false };
+  }
+
+  private async passes(root: string, runtime: Runtime): Promise<void> {
+    try {
+      do {
+        runtime.rerun = false;
+        await this.pass(root, runtime);
+      } while (runtime.rerun && this.links[root]);
+    } finally {
+      runtime.running = undefined;
     }
-    return runtime.status;
   }
 
   private async pass(root: string, runtime: Runtime): Promise<void> {
@@ -176,9 +189,11 @@ export class CloudSyncService {
       return;
     }
     this.setStatus(root, runtime, { state: "syncing" });
+    runtime.abort = new AbortController();
     try {
       const outcome = await syncFolder({
         base: link.base,
+        signal: runtime.abort.signal,
         client: this.client(link.origin),
         deviceId: this.options.deviceId,
         localCache: runtime.cache,

@@ -81,7 +81,16 @@ async function setup() {
     base = outcome.base;
     return outcome;
   };
-  return { client, cloud, local, sync, trashed };
+  return {
+    client,
+    cloud,
+    local,
+    sync,
+    trashed,
+    setBase: (next: SyncBase) => {
+      base = next;
+    },
+  };
 }
 
 const put = async (root: string, relativePath: string, text: string) => {
@@ -93,6 +102,45 @@ const text = (root: string, relativePath: string) =>
   readFile(path.join(root, relativePath), "utf8");
 
 describe("syncFolder", () => {
+  it("syncs only files Brainarium shows and never enters node_modules", async () => {
+    const { cloud, local, sync, trashed } = await setup();
+    await put(local, "notes/a.md", "# A\n");
+    await put(local, "figures/plot.png", "png");
+    await put(local, "code/app.ts", "export {};\n");
+    await put(local, "code/node_modules/pkg/README.md", "# Pkg\n");
+    await put(cloud, "build.js", "void 0;\n");
+    await put(cloud, "node_modules/x/notes.md", "# X\n");
+
+    await sync();
+
+    expect(await text(cloud, "notes/a.md")).toBe("# A\n");
+    expect(await text(cloud, "figures/plot.png")).toBe("png");
+    await expect(text(cloud, "code/app.ts")).rejects.toThrow();
+    await expect(
+      text(cloud, "code/node_modules/pkg/README.md"),
+    ).rejects.toThrow();
+    await expect(text(local, "build.js")).rejects.toThrow();
+    await expect(text(local, "node_modules/x/notes.md")).rejects.toThrow();
+    expect(trashed).toEqual([]);
+  });
+
+  it("stops tracking files the rules exclude without deleting either copy", async () => {
+    const { cloud, local, setBase, sync, trashed } = await setup();
+    await put(local, "lib/app.ts", "export {};\n");
+    await put(cloud, "lib/app.ts", "export {};\n");
+    await put(local, "node_modules/pkg/notes.md", "# Pkg\n");
+    // A base from a client that synced every file, before the rules narrowed.
+    setBase({ "lib/app.ts": "old", "node_modules/pkg/notes.md": "old" });
+
+    const outcome = await sync();
+
+    expect(outcome.base).toEqual({});
+    expect(trashed).toEqual([]);
+    expect(await text(local, "lib/app.ts")).toBe("export {};\n");
+    expect(await text(cloud, "lib/app.ts")).toBe("export {};\n");
+    expect(await text(local, "node_modules/pkg/notes.md")).toBe("# Pkg\n");
+  });
+
   it("merges both sides on the first sync without deleting anything", async () => {
     const { cloud, local, sync } = await setup();
     await put(local, "mine.md", "# Mine\n");

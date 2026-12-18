@@ -1,3 +1,4 @@
+import { documentKindForName, IGNORED_DIRECTORY_NAMES } from "../documents";
 import { isValidVaultName } from "../vault-names";
 import { webVaultPath } from "./web";
 
@@ -33,13 +34,34 @@ export const syncFilePath = (vault: string, relativePath: string): string =>
   `${webVaultPath(vault)}/sync/file?path=${encodeURIComponent(relativePath)}`;
 
 /**
- * Whether a vault-relative path takes part in sync: every segment is one
- * visible component (no dot files, `.brainarium`, or temp files), joined
- * with `/`.
+ * Whether a vault-relative directory can hold synced files: every segment is
+ * one visible component (no dot directories or `.brainarium`), and none is a
+ * directory the vault ignores, such as `node_modules`.
  */
-export const isSyncablePath = (relativePath: string): boolean =>
+export const isSyncableDirectoryPath = (relativePath: string): boolean =>
   relativePath.length > 0 &&
-  relativePath.split("/").every((segment) => isValidVaultName(segment));
+  relativePath
+    .split("/")
+    .every(
+      (segment) =>
+        isValidVaultName(segment) && !IGNORED_DIRECTORY_NAMES.has(segment),
+    );
+
+/**
+ * Whether a vault-relative file takes part in sync: it sits in a syncable
+ * directory, is itself one visible component, and is a file Brainarium shows
+ * (a supported document, PDF, or image). Source code, build output, and other
+ * files stay on the device they were made on.
+ */
+export const isSyncablePath = (relativePath: string): boolean => {
+  const slash = relativePath.lastIndexOf("/");
+  const name = relativePath.slice(slash + 1);
+  return (
+    (slash === -1 || isSyncableDirectoryPath(relativePath.slice(0, slash))) &&
+    isValidVaultName(name) &&
+    documentKindForName(name) !== undefined
+  );
+};
 
 export type CloudSyncState = "idle" | "syncing" | "offline" | "error";
 

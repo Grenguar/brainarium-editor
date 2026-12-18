@@ -62,7 +62,9 @@ This is intentional authority separation: the built-in Codex provider remains pr
 - **Vaults root.** `BRAINARIUM_VAULTS_ROOT` replaces `BRAINARIUM_VAULT`; a process sets exactly one of the two. Every non-hidden, non-symlink child directory of the root is a vault, and the vault's name is the directory name. `GET /api/vaults` lists the vaults and `POST /api/vaults` creates one. A name must be one path component of 1–255 bytes that does not start with `.` and contains no `/`, `\` or NUL. A name in a request is matched against the server's own listing; a name that is not listed returns 404.
 - **Routing.** RPC calls use `POST /api/v/<vault>/rpc/<method>`, and events use `GET /api/v/<vault>/events`. Each vault has its own `VaultContext`, its own event subscribers, and its own data directory `<BRAINARIUM_SERVER_DATA>/vaults/<vault>/`. An error message never includes another vault's name or path.
 - **Desktop sync API.**
-  - `GET /api/v/<vault>/sync/manifest` lists every regular, non-hidden file up to the size cap as `{path, version, size}`, where `version` is the SHA-256 of the file's bytes.
+  - `GET /api/v/<vault>/sync/manifest` lists every syncable file up to the size cap as `{path, version, size}`, where `version` is the SHA-256 of the file's bytes.
+  - A file is syncable when it is a regular, non-hidden file of a kind Brainarium shows (the supported documents, PDF, and images) and no folder on its path is hidden or ignored (`.git`, `node_modules`). Other files stay on the device that made them. Both sides apply the same rule, and the sync API refuses any other path.
+  - When the rule excludes a file that an earlier pass synced, the next pass stops tracking it and deletes neither copy.
   - `GET …/sync/file?path=` returns the bytes and their version.
   - `PUT …/sync/file?path=&base=` with `base` set to a version replaces the file only if that version still matches; with `base=none` it creates the file only if it does not exist.
   - `DELETE …/sync/file?path=&base=` removes the file only if the version still matches.
