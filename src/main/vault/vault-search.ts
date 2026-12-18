@@ -3,7 +3,35 @@ import type {
   VaultSnapshot,
 } from "../../shared/contracts/vault";
 
+import { frontMatterEnd } from "../../shared/front-matter";
 import { readVaultDocument } from "./vault-reader";
+
+const SNIPPET_BEFORE = 72;
+const SNIPPET_AFTER = 128;
+
+export { frontMatterEnd };
+
+/**
+ * The text around the first match, on one line. A note's front matter is
+ * metadata, not prose: the snippet comes from the body, and when only the
+ * front matter matched it shows the start of the body instead of raw YAML.
+ */
+export const searchSnippet = (
+  text: string,
+  kind: VaultSearchResult["kind"],
+  normalizedQuery: string,
+): string => {
+  const bodyStart = kind === "markdown" ? frontMatterEnd(text) : 0;
+  const body = text.slice(bodyStart);
+  const found = body.toLocaleLowerCase().indexOf(normalizedQuery);
+  const first = found === -1 ? 0 : found;
+  const start = Math.max(0, first - SNIPPET_BEFORE);
+  const end = Math.min(
+    body.length,
+    first + normalizedQuery.length + SNIPPET_AFTER,
+  );
+  return body.slice(start, end).replace(/\s+/g, " ").trim();
+};
 
 export async function searchVault(
   snapshot: VaultSnapshot,
@@ -33,13 +61,11 @@ export async function searchVault(
             from + normalizedQuery.length,
           );
         }
-        const start = Math.max(0, first - 72);
-        const end = Math.min(content.text.length, first + query.length + 128);
         return {
           kind: document.kind,
           matches,
           relativePath: document.relativePath,
-          snippet: content.text.slice(start, end).replace(/\s+/g, " "),
+          snippet: searchSnippet(content.text, document.kind, normalizedQuery),
           title: document.title,
         };
       }),

@@ -81,6 +81,59 @@ function exactCandidates(
   return [...candidates];
 }
 
+/** Vault paths a target names as written, relative to the note or the vault. */
+function literalCandidates(
+  sourceRelativePath: string,
+  targetPath: string,
+): string[] {
+  if (!targetPath) return [];
+  const candidates = new Set<string>();
+  const relative = normalizePath(
+    [sourceDirectory(sourceRelativePath), targetPath].filter(Boolean).join("/"),
+  );
+  if (relative) candidates.add(relative);
+  const vaultRelative = normalizePath(targetPath);
+  if (vaultRelative) candidates.add(vaultRelative);
+  return [...candidates];
+}
+
+function withoutExtension(relativePath: string): string {
+  const slash = relativePath.lastIndexOf("/");
+  const dot = relativePath.lastIndexOf(".");
+  return dot > slash + 1 ? relativePath.slice(0, dot) : relativePath;
+}
+
+/**
+ * Links to the vault's other supported files: a CSV table, a JSON or text
+ * file, a PDF, an image. An exact path with its extension wins; a path
+ * without one ([[03-data/paper-queue]]) resolves when exactly one non-note
+ * file has that path stem.
+ */
+function resolveOtherFile(
+  documents: readonly VaultDocument[],
+  sourceRelativePath: string,
+  parsed: ParsedTarget,
+): MarkdownLinkResolution | undefined {
+  const candidates = literalCandidates(sourceRelativePath, parsed.path);
+  const exact = documents.find((candidate) =>
+    candidates.includes(candidate.relativePath),
+  );
+  if (exact) return resolved(exact, parsed.fragment);
+  const stems = documents.filter(
+    (candidate) =>
+      candidate.kind !== "markdown" &&
+      candidates.includes(withoutExtension(candidate.relativePath)),
+  );
+  if (stems.length === 1) return resolved(stems[0], parsed.fragment);
+  if (stems.length > 1) {
+    return {
+      candidates: stems.map((candidate) => candidate.relativePath).sort(),
+      status: "ambiguous",
+    };
+  }
+  return undefined;
+}
+
 function resolved(
   document: VaultDocument,
   fragment: string | undefined,
@@ -114,13 +167,20 @@ export function resolveMarkdownLink(
   const document = markdownDocuments(documents).find((candidate) =>
     candidates.includes(candidate.relativePath),
   );
-  return document ? resolved(document, parsed.fragment) : { status: "missing" };
+  if (document) return resolved(document, parsed.fragment);
+  return (
+    resolveOtherFile(documents, sourceRelativePath, parsed) ?? {
+      status: "missing",
+    }
+  );
 }
 
 /**
  * Resolves a wiki-link in a deterministic order. Exact path checks retain
- * case; only the final basename/title fallback is case-folded and it must be
- * unique. Frontmatter aliases are deliberately outside this MVP rule.
+ * case: a note first, then any other supported file by its exact path or its
+ * unique path stem. Only the final basename/title fallback is case-folded,
+ * covers notes only, and must be unique. Frontmatter aliases are
+ * deliberately outside this MVP rule.
  */
 export function resolveWikiLink(
   documents: readonly VaultDocument[],
@@ -136,6 +196,8 @@ export function resolveWikiLink(
     ),
   );
   if (exact) return resolved(exact, parsed.fragment);
+  const otherFile = resolveOtherFile(documents, sourceRelativePath, parsed);
+  if (otherFile) return otherFile;
 
   const normalizedTarget = parsed.path
     .replace(/\.(?:md|markdown)$/i, "")

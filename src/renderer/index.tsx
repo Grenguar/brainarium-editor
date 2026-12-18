@@ -1,5 +1,7 @@
 import { createRoot } from "react-dom/client";
 import {
+  Suspense,
+  lazy,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -7,14 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import forceAtlas2 from "graphology-layout-forceatlas2";
-import Graph from "graphology";
-import Sigma from "sigma";
-import {
-  drawDiscNodeLabel,
-  type NodeHoverDrawingFunction,
-} from "sigma/rendering";
-import { getDocument, type RenderTask } from "pdfjs-dist/webpack.mjs";
+import type { RenderTask } from "pdfjs-dist/webpack.mjs";
 
 import type {
   MenuAction,
@@ -31,7 +26,6 @@ import type {
   VaultSearchResult,
   VaultSessionState,
   VaultSnapshot,
-  VaultTreeNode,
 } from "../shared/contracts/vault";
 
 import { hasTextContent } from "../shared/documents";
@@ -47,12 +41,33 @@ import {
   documentSessionReducer,
   emptyDocumentSession,
 } from "./document-session";
-import {
-  MarkdownEditor,
-  type MarkdownEditorHandle,
-  type MarkdownEditorMode,
+import type {
+  MarkdownEditorHandle,
+  MarkdownEditorMode,
 } from "./editor/markdown-editor";
-import { MarkdownReading } from "./markdown/markdown-reading";
+import {
+  ContextMenu,
+  anchorBelow,
+  type ContextMenuAnchor,
+  type ContextMenuItem,
+} from "./context-menu";
+import { FileTree, type TreePreview } from "./file-tree";
+import { GraphView, graphScope } from "./graph-view";
+import { QuickOpen } from "./quick-open";
+import { useSidebarSwipe } from "./sidebar-gesture";
+import type { TreeRow } from "./tree-model";
+import {
+  documentTitleFor,
+  historyMethodFor,
+  noteLocationSearch,
+  readNoteLocation,
+  type NoteLocation,
+} from "./url-state";
+import { frontMatterEnd } from "../shared/front-matter";
+import {
+  MarkdownReading,
+  type LinkMenuTarget,
+} from "./markdown/markdown-reading";
 import { preferredScrollBehavior } from "./motion";
 import {
   desktopShell,
@@ -80,15 +95,30 @@ import {
 } from "./sidebar-state";
 import {
   SYSTEM_DARK_QUERY,
+  THEME_PREFERENCES,
+  THEME_PREFERENCE_LABELS,
   applyTheme,
   readThemePreference,
   resolveTheme,
-  toggledThemePreference,
   writeThemePreference,
-  type ResolvedTheme,
+  type ThemePreference,
 } from "./theme";
 
 import "./styles.css";
+
+/**
+ * CodeMirror is the largest part of the bundle and only Edit mode needs it,
+ * so it loads on first use; Reading never pays for it.
+ */
+const MarkdownEditor = lazy(() =>
+  import("./editor/markdown-editor").then((module) => ({
+    default: module.MarkdownEditor,
+  })),
+);
+
+const COARSE_POINTER_QUERY = "(pointer: coarse)";
+/** Phone layout; must match the 560px breakpoint in styles.css. */
+const PHONE_QUERY = "(max-width: 560px)";
 
 const currentShortcutPlatform = shortcutPlatform(navigator.userAgent);
 const isTouchOnly = isTouchOnlyDevice(navigator.userAgent, {
@@ -141,342 +171,62 @@ applyTheme(
   ),
 );
 
-const cssColor = (element: Element, token: string, fallback: string): string =>
-  getComputedStyle(element).getPropertyValue(token).trim() || fallback;
-
-/**
- * Sigma's default hover label sits on a hard-coded white box, which leaves
- * light night-theme text unreadable. Draw the same shape on the theme surface.
- */
-const themedNodeHover =
-  (surface: string): NodeHoverDrawingFunction =>
-  (context, data, settings) => {
-    const size = settings.labelSize;
-    const padding = 2;
-    context.font = `${settings.labelWeight} ${size}px ${settings.labelFont}`;
-    context.fillStyle = surface;
-    context.shadowColor = "rgb(0 0 0 / 35%)";
-    context.shadowBlur = 8;
-    const radius = Math.max(data.size, size / 2) + padding;
-    context.beginPath();
-    context.arc(data.x, data.y, radius, 0, Math.PI * 2);
-    if (typeof data.label === "string") {
-      const boxWidth = Math.round(context.measureText(data.label).width + 5);
-      const boxHeight = Math.round(size + 2 * padding);
-      context.rect(
-        data.x,
-        data.y - boxHeight / 2,
-        radius + boxWidth,
-        boxHeight,
-      );
-    }
-    context.fill();
-    context.shadowBlur = 0;
-    drawDiscNodeLabel(context, data, settings);
-  };
-
-const TreeNode = ({
-  activePath,
-  changedPaths,
-  directoryCounts,
-  node,
-  onFileContextMenu,
-  onSelect,
-}: {
-  activePath?: string;
-  changedPaths: ReadonlySet<string>;
-  directoryCounts: ReadonlyMap<string, number>;
-  node: VaultTreeNode;
-  onFileContextMenu: (
-    relativePath: string,
-    kind: DocumentKind,
-    position: { x: number; y: number },
-  ) => void;
-  onSelect: (relativePath: string) => void;
-}): React.JSX.Element => {
-  const changedDescendants = directoryCounts.get(node.relativePath) ?? 0;
-  const hasChangedDescendant =
-    node.kind === "directory"
-      ? changedDescendants > 0
-      : changedPaths.has(node.relativePath);
-  const [isOpen, setIsOpen] = useState(
-    node.relativePath === "" || hasChangedDescendant,
-  );
-
-  useEffect(() => {
-    if (hasChangedDescendant) setIsOpen(true);
-  }, [hasChangedDescendant]);
-
-  if (node.kind !== "directory") {
-    const icon =
-      node.kind === "image"
-        ? "▧"
-        : node.kind === "csv"
-          ? "▦"
-          : node.kind === "json"
-            ? "{}"
-            : node.kind === "xml" || node.kind === "html"
-              ? "<>"
-              : "⌁";
-    return (
-      <li>
-        <button
-          className="tree-file"
-          aria-current={activePath === node.relativePath ? "page" : undefined}
-          type="button"
-          onClick={() => onSelect(node.relativePath)}
-          onContextMenu={(event) => {
-            event.preventDefault();
-            onFileContextMenu(node.relativePath, node.kind, {
-              x: event.clientX,
-              y: event.clientY,
-            });
-          }}
-        >
-          {node.kind === "pdf" ? (
-            <Icon name="pdf" />
-          ) : (
-            <span aria-hidden="true" className="tree-icon">
-              {icon}
-            </span>
-          )}
-          <span className="tree-label">{node.name}</span>
-          {parseSyncConflictCopy(node.relativePath) && (
-            <span
-              className="tree-sync-conflict"
-              title="A sync tool kept this copy because two devices changed the file at once."
-            >
-              Conflict copy
-            </span>
-          )}
-          {changedPaths.has(node.relativePath) && (
-            <span
-              aria-label="Changed since reviewed"
-              className="tree-change-dot"
-            />
-          )}
-        </button>
-      </li>
-    );
-  }
-
-  return (
-    <li>
-      <button
-        className="tree-directory"
-        type="button"
-        onClick={() => setIsOpen(!isOpen)}
-        aria-expanded={isOpen}
-      >
-        <span aria-hidden="true" className="tree-chevron">
-          {isOpen ? "⌄" : "›"}
-        </span>
-        <span className="tree-label">{node.name || "Vault"}</span>
-        {changedDescendants > 0 && node.relativePath !== "" && (
-          <span
-            aria-label={`${changedDescendants} changed since reviewed`}
-            className="tree-change-count"
-          >
-            {changedDescendants}
-          </span>
-        )}
-      </button>
-      {isOpen && node.children.length > 0 && (
-        <ul>
-          {node.children.map((child) => (
-            <TreeNode
-              key={child.relativePath}
-              activePath={activePath}
-              changedPaths={changedPaths}
-              directoryCounts={directoryCounts}
-              node={child}
-              onFileContextMenu={onFileContextMenu}
-              onSelect={onSelect}
-            />
-          ))}
-        </ul>
-      )}
-    </li>
-  );
+const useMediaQuery = (query: string): boolean => {
+  const [matches, setMatches] = useState(() => mediaMatches(query));
+  useEffect(() => watchMedia(query, setMatches), [query]);
+  return matches;
 };
 
-const graphScope = (
-  graph: VaultLinkGraph,
-  center: string | undefined,
-  depth: number,
-): VaultLinkGraph => {
-  if (!center) return graph;
-  const neighbours = new Map<string, Set<string>>();
-  for (const edge of graph.edges) {
-    const source = neighbours.get(edge.source) ?? new Set<string>();
-    source.add(edge.target);
-    neighbours.set(edge.source, source);
-    const target = neighbours.get(edge.target) ?? new Set<string>();
-    target.add(edge.source);
-    neighbours.set(edge.target, target);
-  }
-  const included = new Set([center]);
-  let frontier = new Set([center]);
-  for (let currentDepth = 0; currentDepth < depth; currentDepth += 1) {
-    const next = new Set<string>();
-    for (const node of frontier) {
-      for (const neighbour of neighbours.get(node) ?? []) {
-        if (!included.has(neighbour)) {
-          included.add(neighbour);
-          next.add(neighbour);
-        }
-      }
-    }
-    frontier = next;
-  }
+const KIND_LABELS: Record<DocumentKind, string> = {
+  csv: "CSV table",
+  html: "HTML file",
+  image: "Image",
+  json: "JSON file",
+  markdown: "Markdown note",
+  pdf: "PDF document",
+  text: "Text file",
+  xml: "XML file",
+};
+
+/** What Space shows in the file tree: kind, path, and the first lines. */
+const treePreviewFor = (document: VaultDocumentContent): TreePreview => {
+  const text = hasTextContent(document.kind)
+    ? document.text.slice(
+        document.kind === "markdown" ? frontMatterEnd(document.text) : 0,
+      )
+    : "";
+  const excerpt = text.trim().slice(0, 600);
   return {
-    edges: graph.edges.filter(
-      (edge) => included.has(edge.source) && included.has(edge.target),
-    ),
-    nodes: graph.nodes.filter((node) => included.has(node.relativePath)),
+    detail: `${KIND_LABELS[document.kind]} · ${document.relativePath}`,
+    excerpt: excerpt
+      ? `${excerpt}${text.trim().length > excerpt.length ? "…" : ""}`
+      : undefined,
+    monospace: document.kind !== "markdown" && document.kind !== "text",
+    title: document.title,
   };
 };
 
-const SigmaGraphPreview = ({
-  graph,
-  query,
-  theme,
-  onOpenDocument,
-}: {
-  graph: VaultLinkGraph;
-  query: string;
-  theme: ResolvedTheme;
-  onOpenDocument: (relativePath: string) => void;
-}): React.JSX.Element => {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const openDocumentRef = useRef(onOpenDocument);
-
-  useEffect(() => {
-    openDocumentRef.current = onOpenDocument;
-  }, [onOpenDocument]);
-
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    // Canvas colours cannot use CSS variables directly; read the current
-    // theme's tokens and rebuild when the appearance changes.
-    const colors = {
-      dim: cssColor(container, "--br-graph-dim", "#c3c7c1"),
-      edge: cssColor(container, "--br-graph-edge", "#b57a65"),
-      label: cssColor(container, "--br-text", "#273330"),
-      linked: cssColor(container, "--br-graph-linked", "#d86d45"),
-      node: cssColor(container, "--br-graph-node", "#9aa39d"),
-      surface: cssColor(container, "--br-surface", "#f6f3e9"),
-    };
-    const search = query.trim().toLocaleLowerCase();
-    const visible = new Set(
-      graph.nodes
-        .filter(
-          (node) =>
-            !search ||
-            node.title.toLocaleLowerCase().includes(search) ||
-            node.relativePath.toLocaleLowerCase().includes(search),
-        )
-        .map((node) => node.relativePath),
-    );
-    const displayGraph = new Graph({ type: "directed" });
-    const degrees = new Map<string, number>();
-    for (const edge of graph.edges) {
-      degrees.set(edge.source, (degrees.get(edge.source) ?? 0) + 1);
-      degrees.set(edge.target, (degrees.get(edge.target) ?? 0) + 1);
-    }
-    graph.nodes.forEach((node, index) => {
-      const angle = index * 2.399963229728653;
-      const radius = Math.sqrt(index + 1);
-      const degree = degrees.get(node.relativePath) ?? 0;
-      displayGraph.addNode(node.relativePath, {
-        color: degree > 0 ? colors.linked : colors.node,
-        forceLabel: degree > 3,
-        hidden: !visible.has(node.relativePath),
-        label: node.title,
-        size: Math.min(9, 2.7 + Math.sqrt(degree) * 1.2),
-        x: Math.cos(angle) * radius,
-        y: Math.sin(angle) * radius,
-      });
-    });
-    graph.edges.forEach((edge, index) => {
-      if (
-        displayGraph.hasNode(edge.source) &&
-        displayGraph.hasNode(edge.target)
-      ) {
-        displayGraph.addDirectedEdgeWithKey(
-          `${edge.source}\u0000${edge.target}\u0000${index}`,
-          edge.source,
-          edge.target,
-          { color: colors.edge, size: 1 },
-        );
+/** Move to Trash from the file tree: ⌘⌫ on a Mac, Delete elsewhere. */
+const TRASH_SHORTCUT =
+  currentShortcutPlatform === "macos"
+    ? {
+        keys: "Meta+Backspace",
+        label: "⌘⌫",
+        matches: (event: React.KeyboardEvent): boolean =>
+          event.key === "Backspace" &&
+          event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey,
       }
-    });
-    if (displayGraph.order > 1 && displayGraph.size > 0) {
-      forceAtlas2.assign(displayGraph, {
-        iterations: Math.min(180, Math.max(45, displayGraph.order * 4)),
-        settings: {
-          barnesHutOptimize: displayGraph.order > 120,
-          gravity: 1,
-          scalingRatio: 2.2,
-          slowDown: 2,
-          strongGravityMode: true,
-        },
-      });
-    }
-    const renderer = new Sigma(displayGraph, container, {
-      defaultDrawNodeHover: themedNodeHover(colors.surface),
-      defaultEdgeColor: colors.edge,
-      defaultNodeColor: colors.node,
-      labelColor: { color: colors.label },
-      labelDensity: 0.7,
-      labelFont: "Avenir Next, Avenir, sans-serif",
-      labelRenderedSizeThreshold: 8,
-      labelSize: 13,
-      stagePadding: 44,
-      zIndex: true,
-    });
-    renderer.on("clickNode", ({ node }) => openDocumentRef.current(node));
-    renderer.on("enterNode", ({ node }) => {
-      const related = new Set([...displayGraph.neighbors(node), node]);
-      displayGraph.forEachNode((key) => {
-        displayGraph.setNodeAttribute(
-          key,
-          "color",
-          related.has(key) ? colors.linked : colors.dim,
-        );
-      });
-      renderer.refresh();
-    });
-    renderer.on("leaveNode", () => {
-      displayGraph.forEachNode((key) => {
-        displayGraph.setNodeAttribute(
-          key,
-          "color",
-          (degrees.get(key) ?? 0) > 0 ? colors.linked : colors.node,
-        );
-      });
-      renderer.refresh();
-    });
-    return () => renderer.kill();
-  }, [graph, query, theme]);
-
-  return (
-    <figure className="vault-graph">
-      <div
-        aria-label="Vault link graph"
-        className="vault-graph-canvas"
-        ref={containerRef}
-        role="application"
-      />
-      <figcaption>
-        {graph.edges.length === 0
-          ? "No resolved wiki-links yet. Add [[a-note]] links to connect notes."
-          : "Drag to explore, scroll to zoom, and select a note to open it."}
-      </figcaption>
-    </figure>
-  );
-};
+    : {
+        keys: "Delete",
+        label: "Del",
+        matches: (event: React.KeyboardEvent): boolean =>
+          event.key === "Delete" &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey,
+      };
 
 const findPositions = (text: string, query: string): number[] => {
   if (!query) return [];
@@ -504,11 +254,13 @@ type NavigationEntry = {
   relativePath: string;
 };
 
-type FileContextMenu = {
-  kind: DocumentKind;
-  relativePath: string;
-  x: number;
-  y: number;
+/** A menu opened from the reading pane, the appearance button, and so on. */
+type OpenMenu = {
+  anchor: ContextMenuAnchor;
+  heading?: string;
+  items: ContextMenuItem[];
+  label: string;
+  returnFocus: HTMLElement | null;
 };
 
 const documentLabel = (
@@ -533,7 +285,7 @@ const InlineConnections = ({
   if (outgoingLinks.length === 0 && backlinks.length === 0) return <></>;
   return (
     <section className="inline-connections" aria-label="Note connections">
-      <p className="section-label">CONNECTIONS</p>
+      <h2 className="section-label">Connections</h2>
       <div className="inline-connections-columns">
         <div>
           <h3>Linked from this note</h3>
@@ -633,6 +385,8 @@ const ImageDocumentPreview = ({
   );
 };
 
+const loadPdfJs = () => import("pdfjs-dist/webpack.mjs");
+
 const PdfDocumentPreview = ({
   document,
 }: {
@@ -659,14 +413,16 @@ const PdfDocumentPreview = ({
     if (!pdf || !canvasRef.current) return;
     const exactBytes = new Uint8Array(pdf.bytes.byteLength);
     exactBytes.set(pdf.bytes);
-    const loadingTask = getDocument({ data: exactBytes });
     let cancelled = false;
     let renderTask: RenderTask | undefined;
 
     const render = async (): Promise<void> => {
       try {
         setStatus("Loading PDF…");
-        const pdfDocument = await loadingTask.promise;
+        // PDF.js loads on the first PDF, not with the app.
+        const { getDocument } = await loadPdfJs();
+        if (cancelled) return;
+        const pdfDocument = await getDocument({ data: exactBytes }).promise;
         if (cancelled) return;
         setPageCount(pdfDocument.numPages);
         const page = await pdfDocument.getPage(
@@ -750,7 +506,12 @@ const PdfDocumentPreview = ({
       if (
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
-        (target instanceof HTMLElement && target.isContentEditable)
+        (target instanceof HTMLElement &&
+          (target.isContentEditable ||
+            // Arrow keys in the file tree, a menu, or a list move there.
+            target.closest(
+              '[role="tree"], [role="menu"], [role="listbox"], dialog, nav',
+            ) !== null))
       ) {
         return;
       }
@@ -786,7 +547,7 @@ const PdfDocumentPreview = ({
     <section className="pdf-document-preview" aria-label="PDF preview">
       <header className="pdf-preview-heading">
         <div>
-          <p className="section-label">READ-ONLY PDF</p>
+          <p className="section-label">Read-only PDF</p>
           <p>{status || "Rendered locally; nothing leaves this vault."}</p>
         </div>
         <div className="pdf-preview-controls" aria-label="PDF controls">
@@ -855,9 +616,13 @@ type IconName =
   | "back"
   | "changes"
   | "connections"
+  | "copy"
+  | "dark"
+  | "export"
   | "files"
   | "forward"
   | "graph"
+  | "light"
   | "menu"
   | "more"
   | "pdf"
@@ -865,6 +630,15 @@ type IconName =
 
 const Icon = ({ name }: { name: IconName }): React.JSX.Element => {
   const paths: Record<IconName, React.JSX.Element> = {
+    copy: <path d="M8.5 8.5h10v11h-10zM5.5 15.5v-11h10" />,
+    dark: <path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5Z" />,
+    export: <path d="M12 4v11M7.5 8.5 12 4l4.5 4.5M5 14v5.5h14V14" />,
+    light: (
+      <>
+        <circle cx="12" cy="12" r="3.75" />
+        <path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M5.6 18.4l1.6-1.6M16.8 7.2l1.6-1.6" />
+      </>
+    ),
     appearance: (
       <>
         <circle cx="12" cy="12" r="8" />
@@ -955,8 +729,6 @@ const App = (): React.JSX.Element => {
   >([]);
   const [isVaultSearchOpen, setIsVaultSearchOpen] = useState(false);
   const [isQuickOpen, setIsQuickOpen] = useState(false);
-  const [quickOpenQuery, setQuickOpenQuery] = useState("");
-  const [quickOpenIndex, setQuickOpenIndex] = useState(0);
   const [isRecentVaultsOpen, setIsRecentVaultsOpen] = useState(false);
   const [isConnectionsOpen, setIsConnectionsOpen] = useState(false);
   const [sidebar, dispatchSidebar] = useReducer(sidebarReducer, undefined, () =>
@@ -970,7 +742,15 @@ const App = (): React.JSX.Element => {
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const [isMoreActionsOpen, setIsMoreActionsOpen] = useState(false);
   const moreActionsRef = useRef<HTMLDivElement>(null);
-  const [fileContextMenu, setFileContextMenu] = useState<FileContextMenu>();
+  const [openMenu, setOpenMenu] = useState<OpenMenu>();
+  /** The query the shown results answer, for the results count. */
+  const [lastSearchedQuery, setLastSearchedQuery] = useState("");
+  const [quickOpenQuery, setQuickOpenQuery] = useState("");
+  const phoneFilesRef = useRef<HTMLButtonElement>(null);
+  const coarsePointer = useMediaQuery(COARSE_POINTER_QUERY);
+  const isPhone = useMediaQuery(PHONE_QUERY);
+  /** Height the on-screen keyboard covers, for the phone edit toolbar. */
+  const [keyboardInset, setKeyboardInset] = useState(0);
   const [reviewPanelWidth, setReviewPanelWidth] = useState(() => {
     const savedWidth = Number(
       window.localStorage.getItem("brainarium.change-review-panel-width-v2"),
@@ -1042,7 +822,7 @@ const App = (): React.JSX.Element => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       dispatchSidebar({ type: "dismiss" });
-      sidebarToggleRef.current?.focus();
+      window.requestAnimationFrame(focusSidebarTrigger);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -1081,10 +861,32 @@ const App = (): React.JSX.Element => {
     };
   }, [isMoreActionsOpen]);
 
-  const toggleTheme = (): void => {
-    const next = toggledThemePreference(themePreference, systemDark);
+  /** System, Light, or Dark: persisted, and followed by the native window. */
+  const chooseTheme = (next: ThemePreference): void => {
     setThemePreference(next);
     writeThemePreference(safeLocalStorage(), next);
+  };
+
+  const openAppearanceMenu = (trigger: HTMLElement): void => {
+    setOpenMenu({
+      anchor: anchorBelow(trigger),
+      items: THEME_PREFERENCES.map((preference) => ({
+        checked: themePreference === preference,
+        id: preference,
+        label: THEME_PREFERENCE_LABELS[preference],
+        run: () => chooseTheme(preference),
+      })),
+      label: "Appearance",
+      returnFocus: trigger,
+    });
+  };
+
+  /** The visible control that opens the sidebar: the rail toggle or the phone's Files button. */
+  const focusSidebarTrigger = (): void => {
+    const candidates = [phoneFilesRef.current, sidebarToggleRef.current];
+    candidates
+      .find((candidate) => candidate && candidate.offsetParent !== null)
+      ?.focus();
   };
 
   /** Any navigation from the compact drawer reveals its result. */
@@ -1104,19 +906,29 @@ const App = (): React.JSX.Element => {
     );
   }, [reviewPanelWidth]);
 
+  // On a phone the on-screen keyboard covers the bottom of the layout
+  // viewport; the edit toolbar rides above it.
   useEffect(() => {
-    if (!fileContextMenu) return;
-    const dismiss = (): void => setFileContextMenu(undefined);
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") dismiss();
-    };
-    window.addEventListener("pointerdown", dismiss);
-    window.addEventListener("keydown", onKeyDown);
+    const viewport = window.visualViewport;
+    if (!viewport || !isPhone) {
+      setKeyboardInset(0);
+      return;
+    }
+    const update = (): void =>
+      setKeyboardInset(
+        Math.max(
+          0,
+          Math.round(window.innerHeight - viewport.height - viewport.offsetTop),
+        ),
+      );
+    update();
+    viewport.addEventListener("resize", update);
+    viewport.addEventListener("scroll", update);
     return () => {
-      window.removeEventListener("pointerdown", dismiss);
-      window.removeEventListener("keydown", onKeyDown);
+      viewport.removeEventListener("resize", update);
+      viewport.removeEventListener("scroll", update);
     };
-  }, [fileContextMenu]);
+  }, [isPhone]);
 
   const refreshRecents = async (): Promise<void> => {
     setRecentVaults(await api.listRecentVaults());
@@ -1322,6 +1134,9 @@ const App = (): React.JSX.Element => {
     }, 0);
   };
 
+  /** How the latest note was reached, so the address bar pushes or replaces. */
+  const urlNavigationRef = useRef<"record" | "restore">("restore");
+
   const recordHistory = (relativePath: string): void => {
     setHistory((previous) => {
       const next = previous.slice(0, historyIndex + 1);
@@ -1355,6 +1170,7 @@ const App = (): React.JSX.Element => {
           workspace.scrollTop;
       }
       const nextDocument = await api.readDocument(relativePath);
+      urlNavigationRef.current = navigation;
       dispatchSession({ document: nextDocument, type: "open" });
       setLastSavedAt(undefined);
       setCopied(false);
@@ -1390,8 +1206,21 @@ const App = (): React.JSX.Element => {
       if (cancelled || !restored.snapshot) return;
       scrollPositionsRef.current = restored.scrollPositions;
       setSnapshot(restored.snapshot);
-      if (restored.activeDocumentPath) {
-        await readDocument(restored.activeDocumentPath, undefined, "restore");
+      // In the web client a note named in the address bar (a reload, a
+      // link) wins over the remembered session, when the vault lists it.
+      const fromAddress = api.currentVaultId
+        ? readNoteLocation(window.location.search)
+        : {};
+      const addressPath =
+        fromAddress.vault === api.currentVaultId?.() &&
+        restored.snapshot.documents.some(
+          (candidate) => candidate.relativePath === fromAddress.path,
+        )
+          ? fromAddress.path
+          : undefined;
+      const initialPath = addressPath ?? restored.activeDocumentPath;
+      if (initialPath) {
+        await readDocument(initialPath, undefined, "restore");
       }
     })();
     return () => {
@@ -1427,6 +1256,75 @@ const App = (): React.JSX.Element => {
     setHistoryIndex(nextIndex);
     void readDocument(target.relativePath, undefined, "restore");
   };
+
+  // Web only: the address bar follows the open note (?vault=…&path=…).
+  useEffect(() => {
+    const vault = api.currentVaultId?.();
+    if (!vault || !snapshot) return;
+    const next: NoteLocation = { path: document?.relativePath, vault };
+    const method = historyMethodFor(
+      readNoteLocation(window.location.search),
+      next,
+      urlNavigationRef.current,
+    );
+    if (method === "none") return;
+    const url = `${window.location.pathname}${noteLocationSearch(
+      next,
+      window.location.search,
+    )}${window.location.hash}`;
+    if (method === "push") window.history.pushState(null, "", url);
+    else window.history.replaceState(null, "", url);
+  }, [snapshot?.rootPath, document?.relativePath]);
+
+  // Web only: the browser's Back and Forward (and swipe-back) move between
+  // notes; the in-app history follows along.
+  useEffect(() => {
+    if (!api.currentVaultId) return;
+    const onPopState = (): void => {
+      const location = readNoteLocation(window.location.search);
+      const vault = api.currentVaultId?.();
+      if (!location.vault) return;
+      if (location.vault !== vault) {
+        void (async () => {
+          await openRecentVault(location.vault ?? "");
+          if (location.path) {
+            await readDocument(location.path, undefined, "restore");
+          }
+        })();
+        return;
+      }
+      if (
+        !location.path ||
+        location.path === documentRef.current?.relativePath
+      ) {
+        return;
+      }
+      const path = location.path;
+      if (history[historyIndex - 1]?.relativePath === path) {
+        setHistoryIndex(historyIndex - 1);
+      } else if (history[historyIndex + 1]?.relativePath === path) {
+        setHistoryIndex(historyIndex + 1);
+      } else {
+        recordHistory(path);
+      }
+      void readDocument(path, undefined, "restore").then(() => {
+        // Declined (unsaved changes): put the address back.
+        const current = documentRef.current?.relativePath;
+        if (current && current !== path) {
+          window.history.replaceState(
+            null,
+            "",
+            `${window.location.pathname}${noteLocationSearch(
+              { path: current, vault },
+              window.location.search,
+            )}`,
+          );
+        }
+      });
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [history, historyIndex, snapshot?.rootPath]);
 
   const saveDocument = async (): Promise<void> => {
     const current = sessionRef.current;
@@ -1625,19 +1523,6 @@ const App = (): React.JSX.Element => {
     }
   };
 
-  const openFileContextMenu = (
-    relativePath: string,
-    kind: DocumentKind,
-    position: { x: number; y: number },
-  ): void => {
-    setFileContextMenu({
-      kind,
-      relativePath,
-      x: Math.min(position.x, window.innerWidth - 228),
-      y: Math.min(position.y, window.innerHeight - 112),
-    });
-  };
-
   const markDocumentReviewed = async (): Promise<void> => {
     if (!document || document.kind !== "markdown") return;
     try {
@@ -1719,9 +1604,24 @@ const App = (): React.JSX.Element => {
       void chooseVault();
       return true;
     }
+    if (
+      action === "appearanceSystem" ||
+      action === "appearanceLight" ||
+      action === "appearanceDark"
+    ) {
+      chooseTheme(
+        action === "appearanceSystem"
+          ? "system"
+          : action === "appearanceLight"
+            ? "light"
+            : "dark",
+      );
+      return true;
+    }
     if (!snapshot) return false;
     switch (action) {
       case "quickOpen":
+        setQuickOpenQuery("");
         setIsQuickOpen(true);
         return true;
       case "searchVault":
@@ -1883,6 +1783,7 @@ const App = (): React.JSX.Element => {
       },
     },
     {
+      appearance: themePreference,
       canGoBack: historyIndex > 0,
       canGoForward: historyIndex < history.length - 1,
       dirty: document?.kind === "markdown" && session.status === "dirty",
@@ -1899,6 +1800,43 @@ const App = (): React.JSX.Element => {
     // The native window follows the same System/Light/Dark choice.
     themePreference,
   );
+
+  // Touch screens in the web client: swipe the sidebar in from the left
+  // edge and away to the left. Mouse, trackpad, and the desktop app: off.
+  useSidebarSwipe({
+    compact: sidebar.compact,
+    enabled: coarsePointer && !desktopShell && snapshot !== undefined,
+    onHide: () =>
+      dispatchSidebar(
+        sidebar.compact ? { type: "dismiss" } : { type: "toggle" },
+      ),
+    onShow: () => dispatchSidebar({ type: "show" }),
+    shown: !isSidebarCollapsed,
+    sidebar: () => globalThis.document.querySelector(".vault-sidebar"),
+  });
+
+  /** What the workspace shows, for the window title and the phone top bar. */
+  const workspaceTitle = !snapshot
+    ? undefined
+    : workspaceView === "graph"
+      ? "Graph"
+      : workspaceView === "connections"
+        ? "Connections"
+        : workspaceView === "changes"
+          ? "Changes"
+          : document?.title;
+
+  // "Note – Vault – Brainarium" in the browser tab and history. The desktop
+  // shell titles its window natively from the same state, so the page title
+  // stays out of its way there.
+  useEffect(() => {
+    if (desktopShell) return;
+    globalThis.document.title = documentTitleFor({
+      appName: appInfo.name,
+      documentTitle: workspaceTitle,
+      vaultName: snapshot?.tree.name,
+    });
+  }, [appInfo.name, workspaceTitle, snapshot?.tree.name]);
 
   const moveFind = (direction: 1 | -1): void => {
     if (findPositionsInDocument.length === 0) return;
@@ -1926,6 +1864,7 @@ const App = (): React.JSX.Element => {
     ariaLabel?: string;
     disabled?: boolean;
     expanded?: boolean;
+    icon?: IconName;
     id: string;
     /** `aria-keyshortcuts`; undefined when the device shows no hints. */
     keys?: string;
@@ -1940,6 +1879,7 @@ const App = (): React.JSX.Element => {
   const findAction: ToolbarAction | undefined = isMarkdownDocument
     ? {
         expanded: isFindOpen,
+        icon: "search",
         id: "find",
         keys: ariaKeys("findInFile"),
         label: "Find",
@@ -1995,6 +1935,7 @@ const App = (): React.JSX.Element => {
           {
             ariaLabel: "Copy document content",
             disabled: isCopying,
+            icon: "copy",
             id: "copy",
             keys: ariaKeys("copyContent"),
             label: copied ? "Copied!" : isCopying ? "Copying…" : "Copy",
@@ -2010,6 +1951,7 @@ const App = (): React.JSX.Element => {
                 {
                   ariaLabel: "Export document to PDF",
                   disabled: isExporting || session.status === "dirty",
+                  icon: "export" as const,
                   id: "export",
                   label: exportedFileName
                     ? `Exported ${exportedFileName}`
@@ -2054,6 +1996,7 @@ const App = (): React.JSX.Element => {
         action.run();
       }}
     >
+      {placement === "inline" && action.icon && <Icon name={action.icon} />}
       {action.label}
       {placement === "inline" && action.shortcut && (
         <kbd aria-hidden="true">{action.shortcut}</kbd>
@@ -2079,6 +2022,7 @@ const App = (): React.JSX.Element => {
     }
     try {
       setVaultSearchResults(await api.searchVault(vaultSearchQuery));
+      setLastSearchedQuery(vaultSearchQuery.trim());
     } catch {
       setError("Brainarium could not search this vault.");
     }
@@ -2092,18 +2036,137 @@ const App = (): React.JSX.Element => {
           localGraphDepth,
         )
       : linkGraph;
-  const quickOpenDocuments = snapshot
-    ? snapshot.documents
-        .filter((candidate) => {
-          const query = quickOpenQuery.trim().toLocaleLowerCase();
-          return (
-            !query ||
-            candidate.title.toLocaleLowerCase().includes(query) ||
-            candidate.relativePath.toLocaleLowerCase().includes(query)
-          );
-        })
-        .slice(0, 12)
-    : [];
+  const openQuickOpen = (query = ""): void => {
+    setQuickOpenQuery(query);
+    setIsQuickOpen(true);
+  };
+
+  /** File and folder actions for the tree's menu, keyed to what the host can do. */
+  const treeMenuItemsFor = (row: TreeRow): ContextMenuItem[] => {
+    if (row.expandable) {
+      return [
+        {
+          id: "find-in-folder",
+          label: row.path ? "Find Files in Folder…" : "Find Files…",
+          run: () => {
+            closeDrawer();
+            openQuickOpen(row.path ? `${row.path}/` : "");
+          },
+        },
+      ];
+    }
+    const kind = row.kind as DocumentKind;
+    const items: ContextMenuItem[] = [
+      {
+        id: "open",
+        label: "Open",
+        run: () => {
+          closeDrawer();
+          void readDocument(row.path);
+        },
+      },
+      { id: "open-separator", separator: true },
+    ];
+    if (can.copyPath) {
+      items.push({
+        id: "copy-path",
+        label: "Copy full path",
+        run: () => void copyDocumentPath(row.path),
+      });
+    }
+    items.push({
+      disabled: !hasTextContent(kind),
+      id: "copy-content",
+      label: "Copy content",
+      run: () => void copyDocumentContent(row.path),
+    });
+    if (can.exportPdf) {
+      items.push({
+        disabled: !hasTextContent(kind),
+        id: "export",
+        label: "Export to PDF…",
+        run: () => void exportDocumentPdf(row.path),
+      });
+    }
+    if (can.trash) {
+      items.push(
+        { id: "trash-separator", separator: true },
+        {
+          destructive: true,
+          id: "trash",
+          keys: isTouchOnly ? undefined : TRASH_SHORTCUT.keys,
+          label: "Move to Trash…",
+          run: () => void moveDocumentToTrash(row.path),
+          shortcut: isTouchOnly ? undefined : TRASH_SHORTCUT.label,
+        },
+      );
+    }
+    return items;
+  };
+
+  const loadTreePreview = async (relativePath: string): Promise<TreePreview> =>
+    treePreviewFor(await api.readDocument(relativePath));
+
+  /** Right-click (or the context-menu key) on a link in a rendered note. */
+  const openLinkMenu = (
+    target: LinkMenuTarget,
+    anchor: ContextMenuAnchor,
+    element: HTMLElement,
+  ): void => {
+    if (target.kind === "external") {
+      setOpenMenu({
+        anchor,
+        heading: target.href,
+        items: [
+          {
+            id: "open-link",
+            label: "Open Link",
+            run: () => openExternalLink(target.href),
+          },
+          {
+            id: "copy-link",
+            label: "Copy Link Address",
+            run: () => void copyPlainSelection(target.href),
+          },
+        ],
+        label: `Actions for link to ${target.href}`,
+        returnFocus: element,
+      });
+      return;
+    }
+    const linked = snapshot?.documents.find(
+      (candidate) => candidate.relativePath === target.relativePath,
+    );
+    setOpenMenu({
+      anchor,
+      heading: target.relativePath,
+      items: [
+        {
+          id: "open",
+          label: "Open",
+          run: () => void readDocument(target.relativePath, target.fragment),
+        },
+        ...(can.copyPath
+          ? [
+              {
+                id: "copy-path",
+                label: "Copy full path",
+                run: () => void copyDocumentPath(target.relativePath),
+              },
+            ]
+          : []),
+        {
+          disabled: !linked || !hasTextContent(linked.kind),
+          id: "copy-content",
+          label: "Copy content",
+          run: () => void copyDocumentContent(target.relativePath),
+        },
+      ],
+      label: `Actions for link to ${target.relativePath}`,
+      returnFocus: element,
+    });
+  };
+
   const outgoingLinks =
     document && linkGraph
       ? linkGraph.edges.filter((edge) => edge.source === document.relativePath)
@@ -2114,11 +2177,82 @@ const App = (): React.JSX.Element => {
       : [];
 
   if (snapshot) {
+    const searchSettled =
+      isVaultSearchOpen &&
+      lastSearchedQuery !== "" &&
+      vaultSearchQuery.trim() === lastSearchedQuery;
+    const appearanceIcon: IconName =
+      themePreference === "system"
+        ? "appearance"
+        : themePreference === "dark"
+          ? "dark"
+          : "light";
+    const currentTab = drawerOpen
+      ? isVaultSearchOpen
+        ? "search"
+        : "files"
+      : workspaceView === "graph"
+        ? "graph"
+        : workspaceView === "changes"
+          ? "changes"
+          : workspaceView === "document"
+            ? "files"
+            : undefined;
+    const phoneTabs: {
+      icon: IconName;
+      id: "changes" | "files" | "graph" | "search";
+      label: string;
+      run: () => void;
+    }[] = [
+      {
+        icon: "files",
+        id: "files",
+        label: "Files",
+        run: () => {
+          setIsVaultSearchOpen(false);
+          dispatchSidebar({ type: "show" });
+        },
+      },
+      {
+        icon: "search",
+        id: "search",
+        label: "Search",
+        run: () => {
+          runMenuAction("searchVault");
+        },
+      },
+      {
+        icon: "graph",
+        id: "graph",
+        label: "Graph",
+        run: () => void openLinkGraph(),
+      },
+      {
+        icon: "changes",
+        id: "changes",
+        label: "Changes",
+        run: () => setWorkspaceView("changes"),
+      },
+    ];
+    const showPhoneTabs = isPhone && !desktopShell && !isEditingMarkdown;
+    const showPhoneEditBar = isPhone && isEditingMarkdown;
     return (
-      <main
-        className={`vault-shell${isSidebarCollapsed ? " sidebar-collapsed" : ""}${drawerOpen ? " drawer-open" : ""}`}
+      <div
+        className={`vault-shell${isSidebarCollapsed ? " sidebar-collapsed" : ""}${drawerOpen ? " drawer-open" : ""}${showPhoneEditBar ? " has-phone-edit-bar" : ""}${showPhoneTabs ? " has-phone-tabs" : ""}`}
       >
+        <a
+          className="skip-link"
+          href="#document"
+          onClick={(event) => {
+            event.preventDefault();
+            dispatchSidebar({ type: "dismiss" });
+            documentWorkspaceRef.current?.focus();
+          }}
+        >
+          Skip to document
+        </a>
         <aside
+          aria-label="Vault"
           className={`vault-sidebar${isSidebarCollapsed ? " is-collapsed" : ""}`}
         >
           <button
@@ -2145,26 +2279,24 @@ const App = (): React.JSX.Element => {
                 </span>
                 <p className="sidebar-app-name">{appInfo.name}</p>
                 <button
-                  aria-label="Dark appearance"
-                  aria-pressed={theme === "dark"}
+                  aria-expanded={openMenu?.label === "Appearance"}
+                  aria-haspopup="menu"
+                  aria-label="Appearance"
                   className="theme-toggle"
-                  title={
-                    themePreference === "system"
-                      ? "Dark appearance (following the system)"
-                      : "Dark appearance"
-                  }
+                  title={`Appearance: ${THEME_PREFERENCE_LABELS[themePreference]}`}
                   type="button"
-                  onClick={toggleTheme}
+                  onClick={(event) => openAppearanceMenu(event.currentTarget)}
                 >
-                  <Icon name="appearance" />
+                  <Icon name={appearanceIcon} />
                 </button>
               </div>
-              <p className="eyebrow">OPEN VAULT</p>
-              <h1>{snapshot.tree.name}</h1>
+              <p className="eyebrow">Open vault</p>
+              <p className="vault-name">{snapshot.tree.name}</p>
               <p>{snapshot.documents.length} readable documents</p>
             </div>
             <div className="vault-search-controls">
               <button
+                aria-expanded={isVaultSearchOpen}
                 aria-keyshortcuts={ariaKeys("searchVault")}
                 className="vault-search-trigger"
                 title={withShortcut(
@@ -2175,6 +2307,7 @@ const App = (): React.JSX.Element => {
                 onClick={() => {
                   setIsVaultSearchOpen((current) => !current);
                   setVaultSearchResults([]);
+                  setLastSearchedQuery("");
                 }}
               >
                 <Icon name="search" />
@@ -2186,6 +2319,7 @@ const App = (): React.JSX.Element => {
               {isVaultSearchOpen && (
                 <form
                   className="vault-search-form"
+                  role="search"
                   onSubmit={(event) => {
                     event.preventDefault();
                     void searchVault();
@@ -2209,6 +2343,17 @@ const App = (): React.JSX.Element => {
                   />
                 </form>
               )}
+              {isVaultSearchOpen && (
+                <p className="vault-search-status" role="status">
+                  {searchSettled
+                    ? vaultSearchResults.length === 0
+                      ? `No results for “${lastSearchedQuery}”`
+                      : `${vaultSearchResults.length} ${
+                          vaultSearchResults.length === 1 ? "result" : "results"
+                        }`
+                    : ""}
+                </p>
+              )}
             </div>
             <div className="sidebar-commands" aria-label="Vault commands">
               <button
@@ -2217,7 +2362,7 @@ const App = (): React.JSX.Element => {
                 type="button"
                 onClick={() => {
                   closeDrawer();
-                  setIsQuickOpen(true);
+                  openQuickOpen();
                 }}
               >
                 <Icon name="search" />
@@ -2267,26 +2412,36 @@ const App = (): React.JSX.Element => {
                 ))}
               </section>
             )}
-            <section className="vault-tree" aria-label="Vault files">
-              <p className="section-label">FILES</p>
-              <ul>
-                <TreeNode
-                  activePath={document?.relativePath}
-                  changedPaths={changedPaths}
-                  directoryCounts={changedDirectoryCounts}
-                  node={snapshot.tree}
-                  onFileContextMenu={openFileContextMenu}
-                  onSelect={(relativePath) => {
-                    // In a compact window the drawer covers the note, so
-                    // picking a file closes it.
-                    closeDrawer();
-                    void readDocument(relativePath);
-                  }}
-                />
-              </ul>
+            <section className="vault-tree" aria-labelledby="vault-files-label">
+              <p className="section-label" id="vault-files-label">
+                Files
+              </p>
+              <FileTree
+                activePath={document?.relativePath}
+                changedPaths={changedPaths}
+                directoryCounts={changedDirectoryCounts}
+                label="Vault files"
+                loadPreview={loadTreePreview}
+                menuItemsFor={treeMenuItemsFor}
+                onOpen={(relativePath) => {
+                  // In a compact window the drawer covers the note, so
+                  // opening a file closes it.
+                  closeDrawer();
+                  void readDocument(relativePath);
+                }}
+                onTrash={
+                  can.trash
+                    ? (relativePath) => void moveDocumentToTrash(relativePath)
+                    : undefined
+                }
+                root={snapshot.tree}
+                trashShortcut={TRASH_SHORTCUT}
+              />
             </section>
-            <nav className="library-navigation" aria-label="Library navigation">
-              <p className="section-label">LIBRARY</p>
+            <nav className="library-navigation" aria-label="Library">
+              <p className="section-label" aria-hidden="true">
+                Library
+              </p>
               <button
                 aria-current={workspaceView === "changes" ? "page" : undefined}
                 aria-keyshortcuts={ariaKeys("changes")}
@@ -2305,6 +2460,7 @@ const App = (): React.JSX.Element => {
                 {changedPaths.size > 0 && (
                   <span className="library-change-count">
                     {changedPaths.size}
+                    <span className="visually-hidden"> changed</span>
                   </span>
                 )}
                 {platformShortcuts.changes && (
@@ -2391,7 +2547,7 @@ const App = (): React.JSX.Element => {
                   type="button"
                   onClick={() => setIsRecentVaultsOpen((current) => !current)}
                 >
-                  <span>{can.chooseVault ? "RECENT VAULTS" : "VAULTS"}</span>
+                  <span>{can.chooseVault ? "Recent vaults" : "Vaults"}</span>
                   <span aria-hidden="true">
                     {isRecentVaultsOpen ? "⌄" : "›"}
                   </span>
@@ -2422,13 +2578,43 @@ const App = (): React.JSX.Element => {
             type="button"
             onClick={() => {
               dispatchSidebar({ type: "dismiss" });
-              sidebarToggleRef.current?.focus();
+              window.requestAnimationFrame(focusSidebarTrigger);
             }}
           />
         )}
-        <section
+        {sidebar.compact && (
+          <header className="phone-top-bar" inert={drawerOpen}>
+            <button
+              aria-label="Back"
+              className="phone-top-back"
+              disabled={historyIndex <= 0}
+              type="button"
+              onClick={() => navigateHistory(-1)}
+            >
+              <Icon name="back" />
+            </button>
+            <p className="phone-top-title" aria-hidden="true">
+              {workspaceTitle ?? snapshot.tree.name}
+            </p>
+            <button
+              aria-controls="vault-sidebar-content"
+              aria-expanded={drawerOpen}
+              aria-label="Files"
+              className="phone-top-files"
+              ref={phoneFilesRef}
+              type="button"
+              onClick={() => {
+                setIsVaultSearchOpen(false);
+                dispatchSidebar({ type: "toggle" });
+              }}
+            >
+              <Icon name="menu" />
+            </button>
+          </header>
+        )}
+        <main
           className="document-workspace"
-          aria-label="Document workspace"
+          id="document"
           inert={drawerOpen}
           onScroll={(event) => {
             const activeDocument = documentRef.current;
@@ -2438,139 +2624,29 @@ const App = (): React.JSX.Element => {
             scheduleVaultSessionSave();
           }}
           ref={documentWorkspaceRef}
+          tabIndex={-1}
         >
-          <nav
-            className="workspace-command-bar"
-            aria-label="Workspace controls"
-          >
-            <button
-              aria-keyshortcuts={ariaKeys("quickOpen")}
-              type="button"
-              onClick={() => setIsQuickOpen(true)}
-              title={withShortcut("Quick open", platformShortcuts.quickOpen)}
-            >
-              Quick open
-              {platformShortcuts.quickOpen && (
-                <kbd aria-hidden="true">{platformShortcuts.quickOpen}</kbd>
-              )}
-            </button>
-            <button
-              aria-keyshortcuts={ariaKeys("back")}
-              type="button"
-              disabled={historyIndex <= 0}
-              onClick={() => navigateHistory(-1)}
-              title={withShortcut("Back", platformShortcuts.back)}
-            >
-              Back
-            </button>
-            <button
-              aria-keyshortcuts={ariaKeys("forward")}
-              type="button"
-              disabled={historyIndex >= history.length - 1}
-              onClick={() => navigateHistory(1)}
-              title={withShortcut("Forward", platformShortcuts.forward)}
-            >
-              Forward
-            </button>
-            {document?.kind === "markdown" && (
-              <button
-                aria-expanded={isConnectionsOpen}
-                type="button"
-                onClick={() => setIsConnectionsOpen((current) => !current)}
-                title="Toggle connections"
-              >
-                Connections
-              </button>
-            )}
-          </nav>
           {isQuickOpen && (
-            <div className="quick-open-scrim" role="presentation">
-              <section
-                aria-label="Quick open"
-                aria-modal="true"
-                className="quick-open-dialog"
-                role="dialog"
-              >
-                <div className="quick-open-heading">
-                  <div>
-                    <p className="section-label">GO TO FILE</p>
-                    <h2>Quick open</h2>
-                  </div>
-                  <button type="button" onClick={() => setIsQuickOpen(false)}>
-                    Close
-                  </button>
-                </div>
-                <input
-                  aria-label="Search files by title or path"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  autoFocus
-                  enterKeyHint="go"
-                  placeholder="Search files by title or path"
-                  spellCheck={false}
-                  type="search"
-                  value={quickOpenQuery}
-                  onChange={(event) => {
-                    setQuickOpenQuery(event.target.value);
-                    setQuickOpenIndex(0);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "ArrowDown") {
-                      event.preventDefault();
-                      setQuickOpenIndex((current) =>
-                        Math.min(
-                          current + 1,
-                          Math.max(quickOpenDocuments.length - 1, 0),
-                        ),
-                      );
-                    } else if (event.key === "ArrowUp") {
-                      event.preventDefault();
-                      setQuickOpenIndex((current) => Math.max(current - 1, 0));
-                    } else if (event.key === "Enter") {
-                      event.preventDefault();
-                      const selected = quickOpenDocuments[quickOpenIndex];
-                      if (!selected) return;
-                      setIsQuickOpen(false);
-                      void readDocument(selected.relativePath);
-                    }
-                  }}
-                />
-                <p className="quick-open-hint">
-                  Use arrows and Enter, or press Escape to close.
-                </p>
-                <ul className="quick-open-results">
-                  {quickOpenDocuments.length > 0 ? (
-                    quickOpenDocuments.map((candidate, index) => (
-                      <li key={candidate.relativePath}>
-                        <button
-                          className={
-                            quickOpenIndex === index ? "is-active" : ""
-                          }
-                          type="button"
-                          onClick={() => {
-                            setIsQuickOpen(false);
-                            void readDocument(candidate.relativePath);
-                          }}
-                        >
-                          <strong>{candidate.title}</strong>
-                          <span>{candidate.relativePath}</span>
-                        </button>
-                      </li>
-                    ))
-                  ) : (
-                    <li className="quick-open-empty">
-                      No files match that search.
-                    </li>
-                  )}
-                </ul>
-              </section>
-            </div>
+            <QuickOpen
+              documents={snapshot.documents}
+              hint={
+                coarsePointer
+                  ? undefined
+                  : "Use arrows and Return, or press Escape to close."
+              }
+              initialQuery={quickOpenQuery}
+              onClose={() => setIsQuickOpen(false)}
+              onOpen={(relativePath) => {
+                closeDrawer();
+                void readDocument(relativePath);
+              }}
+            />
           )}
           {document?.kind === "markdown" && isConnectionsOpen && (
-            <aside className="connections-panel" aria-label="Connections">
+            <section className="connections-panel" aria-label="Connections">
               <div className="connections-heading">
                 <div>
-                  <p className="section-label">THIS NOTE</p>
+                  <p className="section-label">This note</p>
                   <h2>Connections</h2>
                 </div>
                 <button
@@ -2656,7 +2732,7 @@ const App = (): React.JSX.Element => {
                   </button>
                 </div>
               )}
-            </aside>
+            </section>
           )}
           {workspaceView === "changes" ? (
             <ChangesView
@@ -2682,8 +2758,8 @@ const App = (): React.JSX.Element => {
             >
               <header className="document-toolbar">
                 <div>
-                  <p className="section-label">VAULT-WIDE NAVIGATION</p>
-                  <h2 id="connections-title">Connections</h2>
+                  <p className="section-label">Vault-wide navigation</p>
+                  <h1 id="connections-title">Connections</h1>
                   <p>Explore the relationships across your whole vault.</p>
                 </div>
                 <button
@@ -2699,7 +2775,7 @@ const App = (): React.JSX.Element => {
               {!linkGraph ? (
                 <div className="library-empty-state">
                   <Icon name="connections" />
-                  <h3>Map your vault’s relationships</h3>
+                  <h2>Map your vault’s relationships</h2>
                   <p>
                     Build the local index to browse linked notes, backlinks, and
                     notes without connections.
@@ -2723,7 +2799,7 @@ const App = (): React.JSX.Element => {
                     <span>resolved links</span>
                   </div>
                   <div className="connection-list">
-                    <h3>Most connected</h3>
+                    <h2>Most connected</h2>
                     <p>Open a note to explore its local context.</p>
                     <ul>
                       {linkGraph.nodes
@@ -2757,7 +2833,7 @@ const App = (): React.JSX.Element => {
                     </ul>
                   </div>
                   <div className="connection-list">
-                    <h3>Orphan notes</h3>
+                    <h2>Orphan notes</h2>
                     <p>Notes with no resolved links yet.</p>
                     <ul>
                       {linkGraph.nodes
@@ -2791,10 +2867,10 @@ const App = (): React.JSX.Element => {
             <>
               <header className="document-toolbar graph-toolbar">
                 <div>
-                  <p className="section-label">LOCAL, NO-LLM</p>
-                  <h2>
+                  <p className="section-label">Local, no LLM</p>
+                  <h1>
                     {graphMode === "global" ? "Vault graph" : "Local graph"}
-                  </h2>
+                  </h1>
                   <p>
                     {visibleGraph
                       ? `${visibleGraph.nodes.length} notes · ${visibleGraph.edges.length} resolved links`
@@ -2817,6 +2893,7 @@ const App = (): React.JSX.Element => {
                   aria-label="Graph scope"
                 >
                   <button
+                    aria-pressed={graphMode === "global"}
                     className={graphMode === "global" ? "active" : ""}
                     type="button"
                     onClick={() => setGraphMode("global")}
@@ -2824,6 +2901,7 @@ const App = (): React.JSX.Element => {
                     Global
                   </button>
                   <button
+                    aria-pressed={graphMode === "local"}
                     className={graphMode === "local" ? "active" : ""}
                     disabled={document?.kind !== "markdown"}
                     title={
@@ -2838,7 +2916,7 @@ const App = (): React.JSX.Element => {
                   </button>
                 </div>
                 <label className="graph-search">
-                  <span aria-hidden="true">⌕</span>
+                  <Icon name="search" />
                   <input
                     aria-label="Filter graph notes"
                     autoCapitalize="none"
@@ -2868,7 +2946,8 @@ const App = (): React.JSX.Element => {
                 )}
               </section>
               {visibleGraph && (
-                <SigmaGraphPreview
+                <GraphView
+                  coarsePointer={coarsePointer}
                   graph={visibleGraph}
                   query={graphQuery}
                   theme={theme}
@@ -2887,7 +2966,7 @@ const App = (): React.JSX.Element => {
                 <div>
                   <div className="document-metadata-row">
                     <p className="section-label">
-                      {document.kind.toUpperCase()}
+                      {KIND_LABELS[document.kind]}
                     </p>
                     {document.kind === "markdown" && (
                       <span
@@ -2901,7 +2980,7 @@ const App = (): React.JSX.Element => {
                       </span>
                     )}
                   </div>
-                  <h2 className="document-file-title">{document.title}</h2>
+                  <h1 className="document-file-title">{document.title}</h1>
                   <p className="document-path">{document.relativePath}</p>
                 </div>
                 <div className="toolbar-actions">
@@ -2913,6 +2992,7 @@ const App = (): React.JSX.Element => {
                       aria-label="Document view"
                     >
                       <button
+                        aria-keyshortcuts={ariaKeys("toggleReadEdit")}
                         aria-pressed={viewMode === "preview"}
                         className={viewMode === "preview" ? "active" : ""}
                         title={withShortcut(
@@ -2925,6 +3005,7 @@ const App = (): React.JSX.Element => {
                         Read
                       </button>
                       <button
+                        aria-keyshortcuts={ariaKeys("toggleReadEdit")}
                         aria-pressed={viewMode === "editor"}
                         className={viewMode === "editor" ? "active" : ""}
                         title={withShortcut(
@@ -3034,12 +3115,13 @@ const App = (): React.JSX.Element => {
               {document.kind === "markdown" && isFindOpen && (
                 <form
                   className="find-bar"
+                  role="search"
                   onSubmit={(event) => {
                     event.preventDefault();
                     moveFind(1);
                   }}
                 >
-                  <span aria-hidden="true">⌕</span>
+                  <Icon name="search" />
                   <input
                     aria-label="Find in file"
                     autoCapitalize="none"
@@ -3055,7 +3137,7 @@ const App = (): React.JSX.Element => {
                       setFindIndex(-1);
                     }}
                   />
-                  <span className="find-count">
+                  <span className="find-count" role="status">
                     {findQuery
                       ? `${findPositionsInDocument.length} matches`
                       : "Type to search"}
@@ -3113,6 +3195,7 @@ const App = (): React.JSX.Element => {
                     activeFindMatch={findIndex}
                     documents={snapshot.documents}
                     findQuery={isFindOpen ? findQuery : ""}
+                    onLinkContextMenu={openLinkMenu}
                     onOpenDocument={(relativePath, fragment) =>
                       void readDocument(relativePath, fragment)
                     }
@@ -3134,15 +3217,23 @@ const App = (): React.JSX.Element => {
               ) : document.kind === "pdf" && document.pdf ? (
                 <PdfDocumentPreview document={document} />
               ) : document.kind === "markdown" ? (
-                <MarkdownEditor
-                  generation={session.generation}
-                  mode={editorMode}
-                  onChange={(text) => dispatchSession({ text, type: "edit" })}
-                  onSave={() => void saveDocument()}
-                  ref={editorRef}
-                  theme={theme}
-                  value={editorText}
-                />
+                <Suspense
+                  fallback={
+                    <p className="editor-loading" role="status">
+                      Loading editor…
+                    </p>
+                  }
+                >
+                  <MarkdownEditor
+                    generation={session.generation}
+                    mode={editorMode}
+                    onChange={(text) => dispatchSession({ text, type: "edit" })}
+                    onSave={() => void saveDocument()}
+                    ref={editorRef}
+                    theme={theme}
+                    value={editorText}
+                  />
+                </Suspense>
               ) : document.kind === "csv" ? (
                 <CsvPreview source={document.text} />
               ) : (
@@ -3161,8 +3252,8 @@ const App = (): React.JSX.Element => {
             </>
           ) : (
             <div className="document-empty">
-              <p className="eyebrow">BROWSE YOUR VAULT</p>
-              <h2>Choose a file to read.</h2>
+              <p className="eyebrow">Browse your vault</p>
+              <h1>Choose a file to read.</h1>
               <p>
                 Markdown opens in a rendered preview; every supported file has
                 an exact source view.
@@ -3181,72 +3272,79 @@ const App = (): React.JSX.Element => {
               vault.
             </p>
           )}
-        </section>
-        {fileContextMenu && (
+        </main>
+        {showPhoneEditBar && (
           <div
-            aria-label={`Actions for ${fileContextMenu.relativePath}`}
-            className="file-context-menu"
-            onPointerDown={(event) => event.stopPropagation()}
-            role="menu"
-            style={{
-              left: `${fileContextMenu.x}px`,
-              top: `${fileContextMenu.y}px`,
-            }}
+            className="phone-edit-bar"
+            role="toolbar"
+            aria-label="Editing"
+            inert={drawerOpen}
+            style={{ bottom: `${keyboardInset}px` }}
           >
-            <p>{fileContextMenu.relativePath}</p>
-            {can.copyPath && (
-              <button
-                role="menuitem"
-                type="button"
-                onClick={() => {
-                  void copyDocumentPath(fileContextMenu.relativePath);
-                  setFileContextMenu(undefined);
-                }}
-              >
-                Copy full path
-              </button>
-            )}
-            <button
-              disabled={!hasTextContent(fileContextMenu.kind)}
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                void copyDocumentContent(fileContextMenu.relativePath);
-                setFileContextMenu(undefined);
-              }}
+            <div
+              className="view-toggle"
+              role="group"
+              aria-label="Document view"
             >
-              Copy content
+              <button
+                aria-pressed={false}
+                type="button"
+                onClick={() => setViewMode("preview")}
+              >
+                Read
+              </button>
+              <button
+                aria-pressed={true}
+                className="active"
+                type="button"
+                onClick={() => setViewMode("editor")}
+              >
+                Edit
+              </button>
+            </div>
+            <span className="phone-edit-status" aria-hidden="true">
+              {savedLabel}
+            </span>
+            <button
+              className="toolbar-save"
+              disabled={session.status !== "dirty"}
+              type="button"
+              onClick={() => void saveDocument()}
+            >
+              {session.status === "saving" ? "Saving…" : "Save"}
             </button>
-            {can.exportPdf && (
-              <button
-                disabled={!hasTextContent(fileContextMenu.kind)}
-                role="menuitem"
-                type="button"
-                onClick={() => {
-                  void exportDocumentPdf(fileContextMenu.relativePath);
-                  setFileContextMenu(undefined);
-                }}
-              >
-                Export to PDF…
-              </button>
-            )}
-            {can.trash && (
-              <button
-                className="menuitem-destructive"
-                role="menuitem"
-                type="button"
-                onClick={() => {
-                  const target = fileContextMenu.relativePath;
-                  setFileContextMenu(undefined);
-                  void moveDocumentToTrash(target);
-                }}
-              >
-                Move to Trash…
-              </button>
-            )}
           </div>
         )}
-      </main>
+        {showPhoneTabs && (
+          <nav
+            className="phone-tab-bar"
+            aria-label="Sections"
+            inert={drawerOpen}
+          >
+            {phoneTabs.map((tab) => (
+              <button
+                aria-current={currentTab === tab.id ? "page" : undefined}
+                key={tab.id}
+                type="button"
+                onClick={tab.run}
+              >
+                <Icon name={tab.icon} />
+                <span>{tab.label}</span>
+              </button>
+            ))}
+          </nav>
+        )}
+        {openMenu && (
+          <ContextMenu
+            anchor={openMenu.anchor}
+            heading={openMenu.heading}
+            items={openMenu.items}
+            label={openMenu.label}
+            onClose={() => setOpenMenu(undefined)}
+            returnFocus={openMenu.returnFocus}
+          />
+        )}
+      </div>
     );
   }
 
@@ -3258,7 +3356,7 @@ const App = (): React.JSX.Element => {
         </div>
         <p className="brand-name">{appInfo.name}</p>
       </div>
-      <p className="eyebrow">LOCAL-FIRST NOTEBOOK</p>
+      <p className="eyebrow">Local-first notebook</p>
       <h1>A quiet place for the files you already trust.</h1>
       <p className="welcome-copy">
         {appInfo.description} Open any folder of Markdown, CSV, plain text,
@@ -3300,7 +3398,7 @@ const App = (): React.JSX.Element => {
       {can.recentVaults && recentVaults.length > 0 && (
         <nav className="recent-vaults" aria-label="Recent vaults">
           <p className="section-label">
-            {can.chooseVault ? "RECENT VAULTS" : "VAULTS"}
+            {can.chooseVault ? "Recent vaults" : "Vaults"}
           </p>
           {recentVaults.map((recent) => (
             <button

@@ -302,7 +302,7 @@ export const ChangeReviewPanel = ({
       >
         <div className="change-review-heading">
           <div>
-            <p className="eyebrow">UPDATED DOCUMENT</p>
+            <p className="eyebrow">Updated document</p>
             <h2>Changes since you last reviewed</h2>
           </div>
           <button type="button" onClick={onMarkReviewed}>

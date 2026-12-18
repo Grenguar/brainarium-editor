@@ -142,6 +142,40 @@ describe("application menu", () => {
     ]);
   });
 
+  it("offers View ▸ Appearance as a three-way choice", () => {
+    const appearance = (current?: DesktopShellState["appearance"]) => {
+      const { send, template } = build({
+        state: { ...state, appearance: current },
+      });
+      const items = (item(template, "Appearance")?.submenu ??
+        []) as MenuItemConstructorOptions[];
+      return { items, send };
+    };
+    const { items, send } = appearance();
+    expect(
+      items.map((entry) => [entry.label, entry.type, entry.checked]),
+    ).toEqual([
+      ["System", "radio", true],
+      ["Light", "radio", false],
+      ["Dark", "radio", false],
+    ]);
+    expect(appearance("dark").items.map((entry) => entry.checked)).toEqual([
+      false,
+      false,
+      true,
+    ]);
+    items[1]?.click?.(undefined as never, undefined, undefined as never);
+    expect(send).toHaveBeenCalledWith({ action: "appearanceLight" });
+    // Appearance works before a vault is open.
+    const empty = build({ state: undefined }).template;
+    expect(
+      (
+        (item(empty, "Appearance")?.submenu ??
+          []) as MenuItemConstructorOptions[]
+      ).map((entry) => entry.enabled),
+    ).toEqual([true, true, true]);
+  });
+
   it("offers reload and developer tools only in development", () => {
     const roles = (packaged: boolean) =>
       flatten(build({ isPackaged: packaged }).template).map((i) => i.role);

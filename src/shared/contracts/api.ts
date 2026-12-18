@@ -67,4 +67,9 @@ export type BrainariumApi = {
   saveDocument(input: DocumentSaveInput): Promise<DocumentSaveResult>;
   /** The native window and menu; only the desktop app has one. */
   desktopShell?: DesktopShellApi;
+  /**
+   * The open vault's id, for the web client's address bar. Only the web
+   * client has an address bar; the desktop app leaves this undefined.
+   */
+  currentVaultId?: () => string | undefined;
 };

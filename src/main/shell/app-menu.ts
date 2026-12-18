@@ -205,6 +205,25 @@ export const appMenuTemplate = ({
       action("Back", "back", hasVault && state?.canGoBack === true),
       action("Forward", "forward", hasVault && state?.canGoForward === true),
       { type: "separator" },
+      {
+        id: "appearance",
+        label: "Appearance",
+        // Radio items: exactly one is checked, from the renderer's choice
+        // (System until it reports otherwise).
+        submenu: (
+          [
+            ["System", "appearanceSystem", "system"],
+            ["Light", "appearanceLight", "light"],
+            ["Dark", "appearanceDark", "dark"],
+          ] as const
+        ).map(([label, id, source]) =>
+          action(label, id, true, {
+            checked: (state?.appearance ?? "system") === source,
+            type: "radio",
+          }),
+        ),
+      },
+      { type: "separator" },
       { role: "resetZoom" },
       { role: "zoomIn" },
       { role: "zoomOut" },

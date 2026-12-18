@@ -15,6 +15,9 @@ import type { DocumentKind, PendingDocumentOpen, VaultSnapshot } from "./vault";
  * shortcut can never drift apart.
  */
 export const MENU_ACTIONS = [
+  "appearanceDark",
+  "appearanceLight",
+  "appearanceSystem",
   "back",
   "copyDocument",
   "exportPdf",
@@ -73,6 +76,8 @@ export type WorkspaceView = (typeof WORKSPACE_VIEWS)[number];
  * against the active vault's document list.
  */
 export type DesktopShellState = {
+  /** View ▸ Appearance shows the in-app System/Light/Dark choice. */
+  appearance?: NativeThemeSource;
   canGoBack: boolean;
   canGoForward: boolean;
   /** Markdown with unsaved edits: enables File ▸ Save and the close dot. */
@@ -100,6 +105,7 @@ const DOCUMENT_KINDS: readonly DocumentKind[] = [
 ];
 
 const SHELL_STATE_KEYS = new Set([
+  "appearance",
   "canGoBack",
   "canGoForward",
   "dirty",
@@ -127,6 +133,7 @@ export const isDesktopShellState = (
     return false;
   }
   return (
+    (state.appearance === undefined || isNativeThemeSource(state.appearance)) &&
     typeof state.canGoBack === "boolean" &&
     typeof state.canGoForward === "boolean" &&
     typeof state.dirty === "boolean" &&

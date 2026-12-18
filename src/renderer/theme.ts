@@ -1,9 +1,23 @@
 /**
- * Appearance follows the operating system by default. A person can still pin
- * the other appearance; that override is the only thing persisted, so turning
- * it back to match the system returns Brainarium to "follow the system".
+ * Appearance is a three-way choice: System (the default), Light, or Dark.
+ * System is stored as the absence of a value, so a person who never chose
+ * keeps following the operating system; Light and Dark are kept as chosen,
+ * even when they happen to match the system today.
  */
 export type ThemePreference = "dark" | "light" | "system";
+
+/** The choices in the order menus list them. */
+export const THEME_PREFERENCES: readonly ThemePreference[] = [
+  "system",
+  "light",
+  "dark",
+];
+
+export const THEME_PREFERENCE_LABELS: Record<ThemePreference, string> = {
+  dark: "Dark",
+  light: "Light",
+  system: "System",
+};
 export type ResolvedTheme = "dark" | "light";
 
 export const THEME_STORAGE_KEY = "brainarium.theme";
@@ -47,20 +61,6 @@ export const resolveTheme = (
   systemDark: boolean,
 ): ResolvedTheme =>
   preference === "system" ? (systemDark ? "dark" : "light") : preference;
-
-/**
- * The toggle flips what is on screen. When the result matches the system
- * appearance the override is dropped, so later system changes apply again.
- */
-export const toggledThemePreference = (
-  preference: ThemePreference,
-  systemDark: boolean,
-): ThemePreference => {
-  const next: ResolvedTheme =
-    resolveTheme(preference, systemDark) === "dark" ? "light" : "dark";
-  const system: ResolvedTheme = systemDark ? "dark" : "light";
-  return next === system ? "system" : next;
-};
 
 type ThemeTarget = {
   documentElement: {

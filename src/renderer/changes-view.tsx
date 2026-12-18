@@ -140,8 +140,8 @@ export const ChangesView = ({
     <section aria-labelledby="changes-title" className="changes-view">
       <header className="document-toolbar">
         <div>
-          <p className="eyebrow">CHANGED SINCE YOU LAST REVIEWED</p>
-          <h2 id="changes-title">Changes</h2>
+          <p className="eyebrow">Changed since you last reviewed</p>
+          <h1 id="changes-title">Changes</h1>
         </div>
         <div className="toolbar-actions">
           {present.length > 0 &&

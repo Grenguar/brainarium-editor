@@ -1,6 +1,10 @@
 import { basicSetup } from "codemirror";
 import { markdown } from "@codemirror/lang-markdown";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import {
+  HighlightStyle,
+  defaultHighlightStyle,
+  syntaxHighlighting,
+} from "@codemirror/language";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
@@ -41,7 +45,100 @@ const darkHighlightStyle = HighlightStyle.define([
   { tag: [tags.string, tags.character, tags.escape], color: "#e0cd94" },
   { tag: [tags.keyword, tags.atom, tags.bool], color: "#c9b8ff" },
   { tag: tags.invalid, color: "#ff9d85" },
+  ...frontMatterStyles(),
 ]);
+
+/**
+ * Front matter reads as quiet metadata in both appearances: muted text with
+ * its keys in the accent colour. The light style is basicSetup's default
+ * plus these rules; a non-fallback style replaces the fallback default.
+ */
+function frontMatterStyles() {
+  return [
+    { tag: tags.meta, color: "var(--br-muted)" },
+    { tag: tags.propertyName, color: "var(--br-accent-strong)" },
+  ];
+}
+
+const lightHighlightStyle = HighlightStyle.define([
+  ...defaultHighlightStyle.specs,
+  ...frontMatterStyles(),
+]);
+
+type MarkdownExtensions = NonNullable<
+  NonNullable<Parameters<typeof markdown>[0]>["extensions"]
+>;
+
+const FRONT_MATTER_FENCE = /^---[ \t]*$/;
+const FRONT_MATTER_END = /^(?:---|\.\.\.)[ \t]*$/;
+const CLOSED_FRONT_MATTER =
+  /^---[ \t]*\n(?:[\s\S]*?\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/;
+const FRONT_MATTER_LOOKAHEAD = 64 * 1024;
+const FRONT_MATTER_KEY = /^([A-Za-z0-9_][\w .-]*?)[ \t]*:(?=[ \t]|$)/;
+
+/**
+ * YAML front matter at the very top of a note. Without this, CommonMark reads
+ * the opening `---` as a rule and the closing one as a setext underline, so
+ * the whole block rendered as a huge heading. The block is one
+ * `FrontMatter` node: fences styled as markup, keys as property names, the
+ * rest as metadata. Source text is untouched; this only changes highlighting.
+ */
+export const frontMatterExtension: MarkdownExtensions = {
+  defineNodes: [
+    { block: true, name: "FrontMatter", style: tags.meta },
+    { name: "FrontMatterMark", style: tags.processingInstruction },
+    { name: "FrontMatterKey", style: tags.propertyName },
+  ],
+  parseBlock: [
+    {
+      before: "HorizontalRule",
+      name: "FrontMatter",
+      parse(cx, line) {
+        if (cx.lineStart !== 0 || !FRONT_MATTER_FENCE.test(line.text)) {
+          return false;
+        }
+        // A leading rule with no closing fence is just a rule. The parser's
+        // input is not part of its typed surface, so look ahead defensively.
+        const input = (
+          cx as unknown as {
+            input?: { length: number; read(from: number, to: number): string };
+          }
+        ).input;
+        if (
+          input &&
+          !CLOSED_FRONT_MATTER.test(
+            input.read(0, Math.min(input.length, FRONT_MATTER_LOOKAHEAD)),
+          )
+        ) {
+          return false;
+        }
+        const start = cx.lineStart;
+        const children = [cx.elt("FrontMatterMark", start, start + 3)];
+        let end = start + line.text.length;
+        let closed = false;
+        while (cx.nextLine()) {
+          const lineStart = cx.lineStart;
+          end = lineStart + line.text.length;
+          if (FRONT_MATTER_END.test(line.text)) {
+            children.push(cx.elt("FrontMatterMark", lineStart, lineStart + 3));
+            closed = true;
+            cx.nextLine();
+            break;
+          }
+          const key = FRONT_MATTER_KEY.exec(line.text);
+          if (key) {
+            children.push(
+              cx.elt("FrontMatterKey", lineStart, lineStart + key[1].length),
+            );
+          }
+        }
+        if (!closed) end = cx.prevLineEnd();
+        cx.addElement(cx.elt("FrontMatter", start, end, children));
+        return true;
+      },
+    },
+  ],
+};
 
 const editorThemeExtension = (theme: ResolvedTheme): Extension =>
   theme === "dark"
@@ -49,7 +146,7 @@ const editorThemeExtension = (theme: ResolvedTheme): Extension =>
         EditorView.theme({}, { dark: true }),
         syntaxHighlighting(darkHighlightStyle),
       ]
-    : [];
+    : [syntaxHighlighting(lightHighlightStyle)];
 
 export type MarkdownEditorHandle = {
   focus(): void;
@@ -140,7 +237,9 @@ export const MarkdownEditor = forwardRef<
           themeCompartmentRef.current.of(
             editorThemeExtension(themeRef.current),
           ),
-          ...(mode === "assisted" ? [markdown()] : []),
+          ...(mode === "assisted"
+            ? [markdown({ extensions: [frontMatterExtension] })]
+            : []),
           // Desktop windows scroll long lines; a phone has no room to.
           ...(window.matchMedia?.("(max-width: 860px), (pointer: coarse)")
             .matches
