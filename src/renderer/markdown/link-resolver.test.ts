@@ -36,6 +36,30 @@ const documents: VaultDocument[] = [
     size: 0,
     title: "One of a kind",
   },
+  {
+    kind: "csv",
+    mtimeMs: 0,
+    name: "paper-queue.csv",
+    relativePath: "03-data/paper-queue.csv",
+    size: 0,
+    title: "paper-queue",
+  },
+  {
+    kind: "json",
+    mtimeMs: 0,
+    name: "both.json",
+    relativePath: "03-data/both.json",
+    size: 0,
+    title: "both",
+  },
+  {
+    kind: "csv",
+    mtimeMs: 0,
+    name: "both.csv",
+    relativePath: "03-data/both.csv",
+    size: 0,
+    title: "both",
+  },
 ];
 
 describe("Markdown link resolution", () => {
@@ -82,6 +106,37 @@ describe("Markdown link resolution", () => {
     ).toEqual({
       relativePath: "unique.md",
       status: "resolved",
+    });
+  });
+
+  it("links to other supported files, such as a CSV table", () => {
+    // 01-welcome.md in the demo vault: [[03-data/paper-queue|Paper queue]].
+    expect(
+      resolveWikiLink(documents, "01-welcome.md", "03-data/paper-queue"),
+    ).toEqual({
+      fragment: undefined,
+      relativePath: "03-data/paper-queue.csv",
+      status: "resolved",
+    });
+    expect(
+      resolveWikiLink(documents, "01-welcome.md", "03-data/paper-queue.csv"),
+    ).toMatchObject({ relativePath: "03-data/paper-queue.csv" });
+    expect(
+      resolveMarkdownLink(
+        documents,
+        "notes/Start.md",
+        "../03-data/paper-queue.csv",
+      ),
+    ).toMatchObject({ relativePath: "03-data/paper-queue.csv" });
+    expect(resolveWikiLink(documents, "01-welcome.md", "03-data/both")).toEqual(
+      {
+        candidates: ["03-data/both.csv", "03-data/both.json"],
+        status: "ambiguous",
+      },
+    );
+    // A bare title never reaches a non-note file.
+    expect(resolveWikiLink(documents, "01-welcome.md", "paper-queue")).toEqual({
+      status: "missing",
     });
   });
 

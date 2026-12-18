@@ -65,7 +65,7 @@ export const DocumentConflictPanel = ({
     return (
       <section className="document-conflict-panel" role="status">
         <div>
-          <p className="section-label">FILE UNAVAILABLE</p>
+          <p className="section-label">File unavailable</p>
           <h3>This file was removed or renamed outside Brainarium.</h3>
           <p>
             Your unsaved copy remains here. Brainarium will not guess where the
@@ -84,7 +84,7 @@ export const DocumentConflictPanel = ({
   return (
     <section className="document-conflict-panel" role="alert">
       <div>
-        <p className="section-label">EXTERNAL CHANGE</p>
+        <p className="section-label">External change</p>
         <h3>This file changed while you were editing it.</h3>
         <p>
           Your draft is safe. Choose how to resolve the difference before

@@ -17,6 +17,7 @@ import type {
 } from "../shared/contracts/vault";
 import { validatedExternalUrl } from "../shared/external-links";
 import { decodeWire, encodeWire } from "../shared/wire";
+import { readNoteLocation } from "./url-state";
 
 const unavailable = (action: string): Promise<never> =>
   Promise.reject(new Error(`${action} is not available in the web client.`));
@@ -168,12 +169,19 @@ export const createHttpApi = (): BrainariumApi => {
   const restoreVaultSession = async (): Promise<RestoredVaultSession> => {
     if (!vault) {
       const vaults = await listVaults();
+      const listed = (id: string | undefined): id is string =>
+        id !== undefined && vaults.some((vault) => vault.id === id);
+      // A link or reload names its vault in the address bar; otherwise
+      // the vault this browser used last, or the only one there is.
+      const fromAddress = readNoteLocation(window.location.search).vault;
       const remembered = storedVault();
-      const choice = vaults.some((listed) => listed.id === remembered)
-        ? remembered
-        : vaults.length === 1
-          ? vaults[0]?.id
-          : undefined;
+      const choice = listed(fromAddress)
+        ? fromAddress
+        : listed(remembered)
+          ? remembered
+          : vaults.length === 1
+            ? vaults[0]?.id
+            : undefined;
       if (!choice) return { scrollPositions: {} };
       selectVault(choice);
     }
@@ -208,6 +216,7 @@ export const createHttpApi = (): BrainariumApi => {
       ),
     cloudSyncStatus: async () => ({ linked: false }),
     copyDocumentPath: () => unavailable("Copying a file path"),
+    currentVaultId: () => vault,
     linkCloudVault: () => unavailable("Cloud sync"),
     listCloudVaults: () => unavailable("Cloud sync"),
     onCloudSyncStatus: () => () => undefined,

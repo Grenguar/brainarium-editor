@@ -8,7 +8,31 @@ import type {
 } from "../shared/contracts/cloud-sync";
 import { cloudOrigin } from "../shared/contracts/cloud-sync";
 import { isValidVaultName } from "../shared/vault-names";
-import { CloudOfflineError, CloudSyncClient } from "./cloud-sync-client";
+import {
+  CloudOfflineError,
+  CloudRequestError,
+  CloudSyncClient,
+} from "./cloud-sync-client";
+
+export const CLOUD_UNREACHABLE_MESSAGE =
+  "Brainarium cannot reach that server. Connect Tailscale on this Mac, then check the address.";
+export const CLOUD_FORBIDDEN_MESSAGE =
+  "This login is not allowed on that server. Ask its owner to add your Tailscale login.";
+
+/** A failure to list a server's vaults, in words the person can act on. */
+export const cloudListFailureMessage = (error: unknown): string => {
+  if (error instanceof CloudOfflineError) return CLOUD_UNREACHABLE_MESSAGE;
+  if (
+    error instanceof CloudRequestError &&
+    (error.status === 401 || error.status === 403)
+  ) {
+    return CLOUD_FORBIDDEN_MESSAGE;
+  }
+  if (error instanceof CloudRequestError) {
+    return `The server could not list its vaults (${error.status}). ${error.message}`;
+  }
+  return error instanceof Error ? error.message : "That did not work.";
+};
 import { type SyncBase, syncFolder } from "./cloud-sync-engine";
 import { VersionCache } from "./sync-files";
 
@@ -93,8 +117,17 @@ export class CloudSyncService {
     return this.runtime(root).status;
   }
 
+  /**
+   * The server's vaults. Failures carry a message the person can act on:
+   * an unreachable server usually means Tailscale is off on this Mac, and a
+   * refusal means this tailnet login is not on the server's allowlist.
+   */
   async listVaults(origin: string) {
-    return this.client(origin).listVaults();
+    try {
+      return await this.client(origin).listVaults();
+    } catch (error) {
+      throw new Error(cloudListFailureMessage(error), { cause: error });
+    }
   }
 
   async link(

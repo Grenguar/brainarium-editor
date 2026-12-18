@@ -17,6 +17,9 @@ import { remarkWikiLinks } from "./remark-wiki-links";
 import { preferredScrollBehavior } from "../motion";
 import { brainariumSanitizeSchema } from "../../shared/markdown/sanitize-schema";
 
+/** Inline code up to this length is kept on one line. */
+const SHORT_TOKEN = 24;
+
 type DocumentNavigator = (relativePath: string, fragment?: string) => void;
 
 type LeadingFrontmatter = {
@@ -149,22 +152,71 @@ function BrokenLink({
   children: ReactNode;
   resolution: MarkdownLinkResolution;
 }): React.JSX.Element {
+  // The link text stays the accessible text; a visually hidden suffix says
+  // it goes nowhere. (A status role per link made every broken link a live
+  // region and hid its words behind a label.)
   return (
     <span
-      aria-label={`Unresolved link: ${describeResolution(resolution)}`}
       className={`wiki-link wiki-link-${resolution.status}`}
-      role="status"
       title={describeResolution(resolution)}
     >
       {children}
+      <span className="visually-hidden"> (unresolved link)</span>
     </span>
   );
 }
+
+/** A link the reading pane can offer actions for (right-click, menu key). */
+export type LinkMenuTarget =
+  | { fragment?: string; kind: "document"; relativePath: string }
+  | { href: string; kind: "external" };
+
+type LinkMenuHandler = (
+  target: LinkMenuTarget,
+  anchor: { x: number; y: number },
+  element: HTMLElement,
+) => void;
+
+/** Right-click opens at the pointer; the keyboard's menu key below the link. */
+const linkMenuProps = (
+  target: LinkMenuTarget,
+  onLinkContextMenu: LinkMenuHandler | undefined,
+): Pick<
+  React.ButtonHTMLAttributes<HTMLButtonElement>,
+  "onContextMenu" | "onKeyDown"
+> =>
+  onLinkContextMenu
+    ? {
+        onContextMenu: (event) => {
+          event.preventDefault();
+          const keyboard = event.clientX === 0 && event.clientY === 0;
+          const rect = event.currentTarget.getBoundingClientRect();
+          onLinkContextMenu(
+            target,
+            keyboard
+              ? { x: rect.left, y: rect.bottom + 4 }
+              : { x: event.clientX, y: event.clientY },
+            event.currentTarget,
+          );
+        },
+        onKeyDown: (event) => {
+          if (event.key !== "F10" || !event.shiftKey) return;
+          event.preventDefault();
+          const rect = event.currentTarget.getBoundingClientRect();
+          onLinkContextMenu(
+            target,
+            { x: rect.left, y: rect.bottom + 4 },
+            event.currentTarget,
+          );
+        },
+      }
+    : {};
 
 export const MarkdownReading = ({
   activeFindMatch = -1,
   documents,
   findQuery = "",
+  onLinkContextMenu,
   onOpenDocument,
   onOpenExternal,
   source,
@@ -173,6 +225,7 @@ export const MarkdownReading = ({
   activeFindMatch?: number;
   documents: readonly VaultDocument[];
   findQuery?: string;
+  onLinkContextMenu?: LinkMenuHandler;
   onOpenDocument: DocumentNavigator;
   onOpenExternal: (target: string) => void;
   source: string;
@@ -192,9 +245,19 @@ export const MarkdownReading = ({
   }, [activeFindMatch, findQuery]);
 
   const components = useMemo<Components>(() => {
+    // The file title is the page's one h1, so a note's own headings sit one
+    // level below it for assistive technology. Tags (and the source) keep
+    // the author's levels; only the reported level shifts.
     const heading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
+      const level = Number(Tag.slice(1)) + 1;
       return ({ children }: { children?: ReactNode }) => (
-        <Tag id={slugger.slug(nodeText(children))}>{children}</Tag>
+        <Tag
+          aria-level={level}
+          id={slugger.slug(nodeText(children))}
+          role="heading"
+        >
+          {children}
+        </Tag>
       );
     };
     return {
@@ -222,6 +285,14 @@ export const MarkdownReading = ({
               onClick={() =>
                 onOpenDocument(resolution.relativePath, resolution.fragment)
               }
+              {...linkMenuProps(
+                {
+                  fragment: resolution.fragment,
+                  kind: "document",
+                  relativePath: resolution.relativePath,
+                },
+                onLinkContextMenu,
+              )}
             >
               {children}
             </button>
@@ -235,6 +306,7 @@ export const MarkdownReading = ({
               className="markdown-external-link"
               type="button"
               onClick={() => onOpenExternal(href)}
+              {...linkMenuProps({ href, kind: "external" }, onLinkContextMenu)}
             >
               {children}
               <span aria-hidden="true"> ↗</span>
@@ -253,11 +325,36 @@ export const MarkdownReading = ({
             onClick={() =>
               onOpenDocument(resolution.relativePath, resolution.fragment)
             }
+            {...linkMenuProps(
+              {
+                fragment: resolution.fragment,
+                kind: "document",
+                relativePath: resolution.relativePath,
+              },
+              onLinkContextMenu,
+            )}
           >
             {children}
           </button>
         ) : (
           <BrokenLink resolution={resolution}>{children}</BrokenLink>
+        );
+      },
+      // Short inline tokens (`start-rca`) wrap as a whole, never mid-token.
+      code: ({ children, className }) => {
+        const text = nodeText(children);
+        const token =
+          !className && !text.includes("\n") && text.length <= SHORT_TOKEN;
+        return (
+          <code
+            className={
+              [className, token ? "code-token" : undefined]
+                .filter(Boolean)
+                .join(" ") || undefined
+            }
+          >
+            {children}
+          </code>
         );
       },
       h1: heading("h1"),
@@ -279,7 +376,14 @@ export const MarkdownReading = ({
           <input checked={Boolean(checked)} disabled readOnly type="checkbox" />
         ) : null,
     };
-  }, [documents, onOpenDocument, onOpenExternal, slugger, sourceRelativePath]);
+  }, [
+    documents,
+    onLinkContextMenu,
+    onOpenDocument,
+    onOpenExternal,
+    slugger,
+    sourceRelativePath,
+  ]);
 
   return (
     <article className="markdown-reading">

@@ -28,6 +28,11 @@ describe("desktop shell messages", () => {
   it("accepts only allowlisted menu commands", () => {
     expect(isMenuAction("findNext")).toBe(true);
     expect(isMenuAction("toggleDevTools")).toBe(false);
+    expect(
+      ["appearanceSystem", "appearanceLight", "appearanceDark"].every(
+        isMenuAction,
+      ),
+    ).toBe(true);
     expect(isMenuCommand({ action: "showGraph" })).toBe(true);
     expect(isMenuCommand({ action: "openRecentVault", vaultId: "abc" })).toBe(
       true,
@@ -52,6 +57,8 @@ describe("desktop shell messages", () => {
         vaultName: undefined,
       }),
     ).toBe(true);
+    expect(isDesktopShellState({ ...state, appearance: "system" })).toBe(true);
+    expect(isDesktopShellState({ ...state, appearance: "sepia" })).toBe(false);
     expect(isDesktopShellState({ ...state, dirty: "yes" })).toBe(false);
     expect(isDesktopShellState({ ...state, documentKind: "exe" })).toBe(false);
     expect(isDesktopShellState({ ...state, workspaceView: "settings" })).toBe(

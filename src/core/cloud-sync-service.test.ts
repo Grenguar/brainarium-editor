@@ -17,7 +17,13 @@ import {
   startBrainariumServer,
 } from "../server/server";
 import { CloudSyncClient } from "./cloud-sync-client";
-import { CloudSyncService, deviceIdFor } from "./cloud-sync-service";
+import {
+  CLOUD_FORBIDDEN_MESSAGE,
+  CLOUD_UNREACHABLE_MESSAGE,
+  CloudSyncService,
+  cloudListFailureMessage,
+  deviceIdFor,
+} from "./cloud-sync-service";
 
 const OWNER = "owner@example.com";
 const directories: string[] = [];
@@ -165,5 +171,38 @@ describe("CloudSyncService", () => {
     expect(deviceIdFor("a")).toMatch(/^[A-Z2-7]{7}$/);
     expect(deviceIdFor("a")).toBe(deviceIdFor("a"));
     expect(deviceIdFor("a")).not.toBe(deviceIdFor("b"));
+  });
+
+  it("explains an unreachable server and a refused login when listing vaults", async () => {
+    const { origin } = await setup();
+    const stranger = new CloudSyncService({
+      clientFor: (target) =>
+        new CloudSyncClient(target, fetch, {
+          [IDENTITY_HEADER]: "stranger@example.com",
+        }),
+      dataDir: await temporary("brainarium-app-data-"),
+      deviceId: deviceIdFor("stranger"),
+      onStatus: () => undefined,
+      trash: (absolutePath) => rm(absolutePath),
+    });
+    services.push(stranger);
+    await expect(stranger.listVaults(origin)).rejects.toThrow(
+      CLOUD_FORBIDDEN_MESSAGE,
+    );
+    const offline = new CloudSyncService({
+      clientFor: (target) =>
+        new CloudSyncClient(target, () =>
+          Promise.reject(new TypeError("fetch failed")),
+        ),
+      dataDir: await temporary("brainarium-app-data-"),
+      deviceId: deviceIdFor("offline"),
+      onStatus: () => undefined,
+      trash: (absolutePath) => rm(absolutePath),
+    });
+    services.push(offline);
+    await expect(offline.listVaults(origin)).rejects.toThrow(
+      CLOUD_UNREACHABLE_MESSAGE,
+    );
+    expect(cloudListFailureMessage(new Error("plain"))).toBe("plain");
   });
 });

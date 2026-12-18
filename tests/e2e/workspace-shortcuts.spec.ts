@@ -51,6 +51,15 @@ const fixturePdf = (() => {
 })();
 
 let application: ElectronApplication | undefined;
+
+/** A row of the file tree (role="tree"), by its file or folder name. */
+const treeRow = (name: string) => {
+  if (!page) throw new Error("Brainarium did not launch.");
+  return page
+    .getByRole("treeitem", { exact: true, name })
+    .locator(".tree-row")
+    .first();
+};
 let page: Page | undefined;
 let fixtureRoot = "";
 let userDataDirectory = "";
@@ -193,13 +202,15 @@ test("keeps search focused, copies plain source, and restores the reading worksp
     .poll(() => workspace.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(400);
 
-  // The appearance follows the system; only switch when it is not dark yet.
-  const appearance = page.getByRole("button", { name: "Dark appearance" });
-  if ((await appearance.getAttribute("aria-pressed")) !== "true") {
-    await appearance.click();
-  }
-  await expect(appearance).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "skills-lock.json" }).click();
+  // Appearance is System, Light, or Dark; choose Dark explicitly.
+  await page.getByRole("button", { name: "Appearance" }).click();
+  const appearanceMenu = page.getByRole("menu", { name: "Appearance" });
+  await expect(
+    appearanceMenu.getByRole("menuitemradio", { name: "System" }),
+  ).toHaveAttribute("aria-checked", "true");
+  await appearanceMenu.getByRole("menuitemradio", { name: "Dark" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await treeRow("skills-lock.json").click();
   const jsonSource = page.locator(".document-source");
   await expect(jsonSource).toBeVisible();
   await expect(jsonSource).toContainText("dark theme fixture");
@@ -216,7 +227,7 @@ test("keeps search focused, copies plain source, and restores the reading worksp
 test("decodes verified images in Markdown and the standalone image preview", async () => {
   if (!page) throw new Error("Brainarium did not launch.");
 
-  await page.getByRole("button", { name: "reading.md" }).click();
+  await treeRow("reading.md").click();
   const embedded = page.getByRole("img", { name: "Fixture image" });
   await expect(embedded).toBeVisible();
   await expect
@@ -228,7 +239,7 @@ test("decodes verified images in Markdown and the standalone image preview", asy
     )
     .toEqual({ complete: true, naturalWidth: 1 });
 
-  await page.getByRole("button", { name: "image.png" }).click();
+  await treeRow("image.png").click();
   await expect(
     page.getByRole("region", { name: "Image preview" }),
   ).toBeVisible();
@@ -246,7 +257,7 @@ test("decodes verified images in Markdown and the standalone image preview", asy
 test("opens a verified PDF in the local read-only preview without a file URL", async () => {
   if (!page) throw new Error("Brainarium did not launch.");
 
-  await page.getByRole("button", { name: "paper.pdf" }).click();
+  await treeRow("paper.pdf").click();
   const preview = page.getByRole("region", { name: "PDF preview" });
   await expect(preview).toBeVisible();
   const viewer = page.getByLabel("paper PDF page 1");
@@ -294,7 +305,7 @@ test("opens a verified PDF in the local read-only preview without a file URL", a
 test("shows readable blocks changed by an external writer until explicitly reviewed", async () => {
   if (!page) throw new Error("Brainarium did not launch.");
 
-  await page.getByRole("button", { name: "reading.md" }).click();
+  await treeRow("reading.md").click();
   await writeFile(
     path.join(fixtureRoot, "reading.md"),
     source.replace(
@@ -327,11 +338,13 @@ test("shows readable blocks changed by an external writer until explicitly revie
     "aria-valuenow",
     String(widthBeforeKeyboardResize + 32),
   );
-  await expect(page.getByLabel("Changed since reviewed")).toBeVisible();
+  await expect(
+    page.getByRole("treeitem", { exact: true, name: "reading.md" }),
+  ).toHaveAccessibleDescription("Changed since reviewed");
 
   await review.getByRole("button", { name: "Mark reviewed" }).click();
   await expect(review).toHaveCount(0);
-  await expect(page.getByLabel("Changed since reviewed")).toHaveCount(0);
+  await expect(page.locator(".file-tree .tree-change-dot")).toHaveCount(0);
 });
 
 test("reveals changed nested files and offers copy actions from their context menu", async () => {
@@ -344,14 +357,15 @@ test("reveals changed nested files and offers copy actions from their context me
   );
 
   for (const name of ["soroka-tech", "projects", "hackathons", "webmcp"]) {
-    await expect(page.getByRole("button", { name })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
+    await expect(
+      page.getByRole("treeitem", { exact: true, name }),
+    ).toHaveAttribute("aria-expanded", "true");
   }
-  const githubPlan = page.getByRole("button", { name: "github-plan.md" });
+  await expect(
+    page.getByRole("treeitem", { exact: true, name: "github-plan.md" }),
+  ).toHaveAccessibleDescription("Changed since reviewed");
+  const githubPlan = treeRow("github-plan.md");
   await expect(githubPlan).toBeVisible();
-  await expect(githubPlan.getByLabel("Changed since reviewed")).toBeVisible();
 
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await githubPlan.click({ button: "right" });
@@ -388,9 +402,7 @@ test("exports a vault document to a PDF the user chooses a location for", async 
     dialog.showSaveDialog = async () => ({ canceled: false, filePath });
   }, target);
 
-  await page
-    .getByRole("button", { name: "github-plan.md" })
-    .click({ button: "right" });
+  await treeRow("github-plan.md").click({ button: "right" });
   await page
     .getByRole("menu", { name: `Actions for ${githubPlanPath}` })
     .getByRole("menuitem", { name: "Export to PDF" })
@@ -445,7 +457,7 @@ test("runs the native menu and the macOS shortcuts without hijacking text editin
     }, id);
   expect(await menuItem("toggleDevTools")).toBe(undefined);
 
-  await page.getByRole("button", { name: "reading.md" }).click();
+  await treeRow("reading.md").click();
   await expect(
     page.getByRole("heading", { name: "Reading source" }),
   ).toBeVisible();
@@ -517,8 +529,8 @@ test("runs the native menu and the macOS shortcuts without hijacking text editin
   );
 
   // ⌥← inside a text field moves the caret, not the history.
-  await page.getByRole("button", { name: "skills-lock.json" }).click();
-  await page.getByRole("button", { name: "reading.md" }).click();
+  await treeRow("skills-lock.json").click();
+  await treeRow("reading.md").click();
   await page.keyboard.press("Meta+F");
   await expect(find).toBeFocused();
   await find.press("Alt+ArrowLeft");
@@ -573,7 +585,7 @@ test("runs the native menu and the macOS shortcuts without hijacking text editin
 test("opens a file dropped from disk and refuses files built in script", async () => {
   if (!page) throw new Error("Brainarium did not launch.");
 
-  await page.getByRole("button", { name: "skills-lock.json" }).click();
+  await treeRow("skills-lock.json").click();
   await expect(page.locator(".document-source")).toBeVisible();
 
   // A file the page builds itself has no path on disk, so nothing opens.
@@ -615,6 +627,93 @@ test("opens a file dropped from disk and refuses files built in script", async (
   ).toBeVisible();
 });
 
+test("drives the file tree, its menu, quick open, and View ▸ Appearance from the keyboard", async () => {
+  if (!page || !application) throw new Error("Brainarium did not launch.");
+
+  const tree = page.getByRole("tree", { name: "Vault files" });
+  const reading = page.getByRole("treeitem", {
+    exact: true,
+    name: "reading.md",
+  });
+  await reading.focus();
+  await expect(reading).toHaveAttribute("tabindex", "0");
+  await page.keyboard.press("Home");
+  const root = tree.getByRole("treeitem").first();
+  await expect(root).toBeFocused();
+  await expect(root).toHaveAttribute("aria-level", "1");
+  // Type-ahead jumps to the file, Return opens it.
+  await page.keyboard.type("skil");
+  const json = page.getByRole("treeitem", {
+    exact: true,
+    name: "skills-lock.json",
+  });
+  await expect(json).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".document-source")).toContainText(
+    "dark theme fixture",
+  );
+  await expect(json).toHaveAttribute("aria-selected", "true");
+
+  // Shift+F10 opens the same menu as a right-click; Escape returns focus.
+  await json.focus();
+  await page.keyboard.press("Shift+F10");
+  const menu = page.getByRole("menu", { name: "Actions for skills-lock.json" });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    menu.getByRole("menuitem", { name: "Copy full path" }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(json).toBeFocused();
+
+  // Space previews without opening.
+  await reading.focus();
+  await page.keyboard.press(" ");
+  await expect(
+    page.getByRole("region", { name: "Quick preview" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Quick open is a modal dialog with a combobox and returns focus.
+  await page.keyboard.press("Meta+P");
+  const dialog = page.getByRole("dialog", { name: "Quick open" });
+  await expect(dialog).toBeVisible();
+  const combo = dialog.getByRole("combobox");
+  await expect(combo).toBeFocused();
+  await combo.fill("github");
+  await expect(combo).toHaveAttribute("aria-activedescendant", /option-0$/);
+  await expect(dialog.getByRole("option", { selected: true })).toContainText(
+    "github-plan",
+  );
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // The native menu offers the same three-way appearance.
+  const appearance = await application.evaluate(({ Menu }) =>
+    ["appearanceSystem", "appearanceLight", "appearanceDark"].map((id) => {
+      const item = Menu.getApplicationMenu()?.getMenuItemById(id);
+      return item ? { checked: item.checked, type: item.type } : undefined;
+    }),
+  );
+  expect(appearance).toEqual([
+    { checked: false, type: "radio" },
+    { checked: false, type: "radio" },
+    { checked: true, type: "radio" },
+  ]);
+  await application.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]?.webContents.send("shell:menuCommand", {
+      action: "appearanceSystem",
+    });
+  });
+  await expect
+    .poll(() =>
+      application?.evaluate(({ nativeTheme }) => nativeTheme.themeSource),
+    )
+    .toBe("system");
+});
+
 // Appended last on purpose: marking every note reviewed clears the change
 // state that the earlier tests in this file establish and assert against.
 // Playwright runs one shared Electron instance in file order, so any test
@@ -622,10 +721,13 @@ test("opens a file dropped from disk and refuses files built in script", async (
 test("counts changed notes per folder and clears them from the Changes inbox", async () => {
   if (!page) throw new Error("Brainarium did not launch.");
 
-  const changedFolder = page.getByRole("button", {
-    name: "soroka-tech 1 changed since reviewed",
+  const changedFolder = page.getByRole("treeitem", {
+    exact: true,
+    name: "soroka-tech",
   });
-  await expect(changedFolder).toBeVisible();
+  await expect(changedFolder).toHaveAccessibleDescription(
+    "1 changed since reviewed",
+  );
 
   await page.keyboard.press("Meta+Shift+U");
   const changes = page.getByRole("region", { name: "Changes" });
@@ -643,6 +745,8 @@ test("counts changed notes per folder and clears them from the Changes inbox", a
   await expect(
     changes.getByText("No changes since you last reviewed."),
   ).toBeVisible();
-  await expect(page.getByLabel("Changed since reviewed")).toHaveCount(0);
-  await expect(changedFolder).toHaveCount(0);
+  await expect(page.locator(".file-tree .tree-change-dot")).toHaveCount(0);
+  await expect(changedFolder).not.toHaveAccessibleDescription(
+    "1 changed since reviewed",
+  );
 });

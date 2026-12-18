@@ -6,7 +6,7 @@ import {
   applyTheme,
   readThemePreference,
   resolveTheme,
-  toggledThemePreference,
+  THEME_PREFERENCES,
   writeThemePreference,
 } from "./theme";
 
@@ -42,19 +42,29 @@ describe("theme preference", () => {
     expect(readThemePreference(undefined)).toBe("system");
   });
 
-  it("persists only an override", () => {
-    const storage = memoryStorage();
-    writeThemePreference(storage, "dark");
-    expect(readThemePreference(storage)).toBe("dark");
-    writeThemePreference(storage, "system");
-    expect(storage.values.has(THEME_STORAGE_KEY)).toBe(false);
+  it("offers System, Light, and Dark in that order", () => {
+    expect(THEME_PREFERENCES).toEqual(["system", "light", "dark"]);
   });
 
-  it("toggles what is on screen and drops an override that matches the system", () => {
-    expect(toggledThemePreference("system", false)).toBe("dark");
-    expect(toggledThemePreference("dark", false)).toBe("system");
-    expect(toggledThemePreference("system", true)).toBe("light");
-    expect(toggledThemePreference("light", true)).toBe("system");
+  it("keeps an explicit choice even when it matches the system", () => {
+    // In Electron prefers-color-scheme follows nativeTheme, so "the system"
+    // can be the forced value; Light must stay Light, not fall back.
+    const storage = memoryStorage();
+    writeThemePreference(storage, "light");
+    expect(storage.values.get(THEME_STORAGE_KEY)).toBe("light");
+    expect(readThemePreference(storage)).toBe("light");
+    expect(resolveTheme(readThemePreference(storage), false)).toBe("light");
+    writeThemePreference(storage, "dark");
+    expect(readThemePreference(storage)).toBe("dark");
+  });
+
+  it("returns to following the system when System is chosen", () => {
+    const storage = memoryStorage({ [THEME_STORAGE_KEY]: "dark" });
+    writeThemePreference(storage, "system");
+    expect(storage.values.has(THEME_STORAGE_KEY)).toBe(false);
+    expect(readThemePreference(storage)).toBe("system");
+    expect(resolveTheme("system", true)).toBe("dark");
+    expect(resolveTheme("system", false)).toBe("light");
   });
 
   it("applies tokens, color-scheme, and browser chrome colour", () => {

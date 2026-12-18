@@ -38,7 +38,10 @@ describe("MarkdownReading", () => {
     );
 
     expect(markup).toContain('<details class="markdown-properties">');
-    expect(markup).toContain('<h1 id="heading-one">Heading one</h1>');
+    // The page's h1 is the file title; note headings report one level lower.
+    expect(markup).toContain(
+      '<h1 aria-level="2" id="heading-one" role="heading">Heading one</h1>',
+    );
     expect(markup).toContain('type="checkbox"');
     expect(markup).toContain("<table>");
     expect(markup).toContain("<del>old</del>");
@@ -62,8 +65,19 @@ describe("MarkdownReading", () => {
     );
 
     expect(markup).toContain("Open next");
-    expect(markup).toContain("<code>[[next]]</code>");
+    // Short inline code stays on one line.
+    expect(markup).toContain('<code class="code-token">[[next]]</code>');
     expect(markup).toContain('<code class="language-md">[[next]]');
+  });
+
+  it("marks unresolved links with hidden text, not a live region", () => {
+    const markup = render("[[missing note|Somewhere]]");
+    expect(markup).toContain("Somewhere");
+    expect(markup).toContain(
+      '<span class="visually-hidden"> (unresolved link)</span>',
+    );
+    expect(markup).not.toContain('role="status"');
+    expect(markup).not.toContain("aria-label");
   });
 
   it("highlights rendered find matches and marks the active match", () => {
