@@ -1,7 +1,9 @@
 import { basicSetup } from "codemirror";
 import { markdown } from "@codemirror/lang-markdown";
-import { EditorState } from "@codemirror/state";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
 import {
   forwardRef,
   useEffect,
@@ -17,6 +19,37 @@ import {
   slashCommandQueryAt,
 } from "./markdown-insert-menu";
 import { SourceBuffer, type ProjectionChange } from "./source-buffer";
+import type { ResolvedTheme } from "../theme";
+
+/**
+ * basicSetup's default highlight style is tuned for light paper; its dark
+ * blues and reds disappear on the night palette. The dark style reads the
+ * same CSS tokens as the rest of the app, so it stays in step with them.
+ */
+const darkHighlightStyle = HighlightStyle.define([
+  { tag: tags.heading, color: "var(--br-text)", fontWeight: "bold" },
+  { tag: tags.emphasis, fontStyle: "italic" },
+  { tag: tags.strong, fontWeight: "bold" },
+  { tag: tags.strikethrough, textDecoration: "line-through" },
+  { tag: [tags.link, tags.url], color: "var(--br-accent-strong)" },
+  {
+    tag: [tags.processingInstruction, tags.contentSeparator, tags.meta],
+    color: "var(--br-muted)",
+  },
+  { tag: [tags.quote, tags.comment], color: "var(--br-muted)" },
+  { tag: [tags.monospace, tags.labelName], color: "var(--br-code)" },
+  { tag: [tags.string, tags.character, tags.escape], color: "#e0cd94" },
+  { tag: [tags.keyword, tags.atom, tags.bool], color: "#c9b8ff" },
+  { tag: tags.invalid, color: "#ff9d85" },
+]);
+
+const editorThemeExtension = (theme: ResolvedTheme): Extension =>
+  theme === "dark"
+    ? [
+        EditorView.theme({}, { dark: true }),
+        syntaxHighlighting(darkHighlightStyle),
+      ]
+    : [];
 
 export type MarkdownEditorHandle = {
   focus(): void;
@@ -34,14 +67,17 @@ export const MarkdownEditor = forwardRef<
     mode: MarkdownEditorMode;
     onChange: (source: string) => void;
     onSave: () => void;
+    theme: ResolvedTheme;
     value: string;
   }
 >(function MarkdownEditor(
-  { generation, mode, onChange, onSave, value },
+  { generation, mode, onChange, onSave, theme, value },
   ref,
 ): JSX.Element {
   const parentRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const themeCompartmentRef = useRef(new Compartment());
+  const themeRef = useRef(theme);
   const sourceBufferRef = useRef<SourceBuffer | null>(null);
   const insertMenuRef = useRef<MarkdownInsertMenu | null>(null);
   const onChangeRef = useRef(onChange);
@@ -51,6 +87,16 @@ export const MarkdownEditor = forwardRef<
     onChangeRef.current = onChange;
     onSaveRef.current = onSave;
   }, [onChange, onSave]);
+
+  useEffect(() => {
+    // Reconfigure in place: recreating the view would drop undo history.
+    themeRef.current = theme;
+    viewRef.current?.dispatch({
+      effects: themeCompartmentRef.current.reconfigure(
+        editorThemeExtension(theme),
+      ),
+    });
+  }, [theme]);
 
   useImperativeHandle(ref, () => ({
     focus: () => viewRef.current?.focus(),
@@ -91,6 +137,9 @@ export const MarkdownEditor = forwardRef<
         doc: sourceBuffer.projection(),
         extensions: [
           basicSetup,
+          themeCompartmentRef.current.of(
+            editorThemeExtension(themeRef.current),
+          ),
           ...(mode === "assisted" ? [markdown()] : []),
           // Desktop windows scroll long lines; a phone has no room to.
           ...(window.matchMedia?.("(max-width: 860px), (pointer: coarse)")
@@ -126,7 +175,12 @@ export const MarkdownEditor = forwardRef<
               mode === "assisted"
                 ? "Assisted Markdown editor"
                 : "Raw Markdown source editor",
-            spellcheck: "true",
+            // iOS autocorrect, smart punctuation, and auto-capitalisation
+            // would silently rewrite Markdown source. Raw source mode is
+            // exact text, so it does not spell-check either.
+            autocapitalize: "off",
+            autocorrect: "off",
+            spellcheck: mode === "source" ? "false" : "true",
           }),
           EditorView.updateListener.of((update) => {
             insertMenu.updateFromEditor(update.view);

@@ -14,6 +14,7 @@ import {
   type MarkdownLinkResolution,
 } from "./link-resolver";
 import { remarkWikiLinks } from "./remark-wiki-links";
+import { preferredScrollBehavior } from "../motion";
 import { brainariumSanitizeSchema } from "../../shared/markdown/sanitize-schema";
 
 type DocumentNavigator = (relativePath: string, fragment?: string) => void;
@@ -184,7 +185,10 @@ export const MarkdownReading = ({
     if (activeFindMatch < 0) return;
     document
       .querySelector<HTMLElement>(`mark[data-find-index="${activeFindMatch}"]`)
-      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      ?.scrollIntoView({
+        behavior: preferredScrollBehavior(),
+        block: "center",
+      });
   }, [activeFindMatch, findQuery]);
 
   const components = useMemo<Components>(() => {
