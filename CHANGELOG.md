@@ -47,6 +47,7 @@ All notable Brainarium changes are documented here, following the structure of [
 
 ### Fixed
 
+- The graph opens again for vaults where a note links to the same note more than once; it used to stop on a blank screen. Large vaults now label only their best-connected notes until you zoom in, instead of piling every label on top of each other.
 - On iPhone, Back in the top bar works from the first note you open: it returns to the previous note, or to the file list when there is none, instead of staying greyed out. Save above the keyboard keeps the keyboard up, so the tap lands on Save.
 
 - Sync with cloud now copies only the files Brainarium can show — documents, PDFs, and images — and skips `node_modules` and `.git`. A folder that also holds code no longer pushes thousands of source files ahead of your notes; files synced earlier under the old rule are left in place on both sides.
