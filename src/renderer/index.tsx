@@ -1180,6 +1180,7 @@ const App = (): React.JSX.Element => {
       setIsComparing(false);
       setIsConfirmingReload(false);
       if (navigation === "record") recordHistory(relativePath);
+      else seedHistory(relativePath);
       if (fragment) scrollToFragment(fragment);
       scheduleVaultSessionSave();
     } catch {
@@ -1248,6 +1249,19 @@ const App = (): React.JSX.Element => {
     scheduleVaultSessionSave();
     return () => window.cancelAnimationFrame(restoreScroll);
   }, [document?.relativePath]);
+
+  /**
+   * The first note shown without a click (the restored session, a reload, a
+   * file the system opened) starts the history, so opening one more note
+   * already gives Back somewhere to go.
+   */
+  const seedHistory = (relativePath: string): void => {
+    setHistory((previous) => {
+      if (previous.length > 0) return previous;
+      setHistoryIndex(0);
+      return [{ relativePath }];
+    });
+  };
 
   const navigateHistory = (direction: -1 | 1): void => {
     const nextIndex = historyIndex + direction;
@@ -2585,11 +2599,22 @@ const App = (): React.JSX.Element => {
         {sidebar.compact && (
           <header className="phone-top-bar" inert={drawerOpen}>
             <button
-              aria-label="Back"
+              aria-controls={
+                historyIndex > 0 ? undefined : "vault-sidebar-content"
+              }
+              aria-label={historyIndex > 0 ? "Back" : "Back to files"}
               className="phone-top-back"
-              disabled={historyIndex <= 0}
               type="button"
-              onClick={() => navigateHistory(-1)}
+              onClick={() => {
+                // Like an iPhone navigation bar: Back returns to the
+                // previous note, and from the first one to the file list.
+                if (historyIndex > 0) {
+                  navigateHistory(-1);
+                  return;
+                }
+                setIsVaultSearchOpen(false);
+                dispatchSidebar({ type: "show" });
+              }}
             >
               <Icon name="back" />
             </button>
@@ -3280,6 +3305,14 @@ const App = (): React.JSX.Element => {
             aria-label="Editing"
             inert={drawerOpen}
             style={{ bottom: `${keyboardInset}px` }}
+            // On iPhone a tap here would first take focus from the editor:
+            // the keyboard drops, this bar (pinned above the keyboard) slides
+            // down, and the tap misses Save. Keep focus where it is.
+            onPointerDown={(event) => {
+              if ((event.target as HTMLElement).closest("button")) {
+                event.preventDefault();
+              }
+            }}
           >
             <div
               className="view-toggle"
