@@ -10,6 +10,9 @@ import {
 import type { VaultLinkGraph } from "../shared/contracts/vault";
 import type { ResolvedTheme } from "./theme";
 
+/** Notes whose label is always drawn: the most-linked ones. */
+const FORCED_LABELS = 12;
+
 /** How far from a node a finger may land and still pick it, in CSS pixels. */
 const TOUCH_HIT_RADIUS = 24;
 /** The keyboard list stays short; the filter narrows it. */
@@ -201,13 +204,23 @@ export const GraphView = ({
       degrees.set(edge.source, (degrees.get(edge.source) ?? 0) + 1);
       degrees.set(edge.target, (degrees.get(edge.target) ?? 0) + 1);
     }
+    // Always label only the best-connected notes. Forcing a label on every
+    // note with a few links buries a large vault under overlapping text;
+    // Sigma shows the rest as the person zooms in.
+    const hubs = new Set(
+      [...degrees.entries()]
+        .filter(([, degree]) => degree > 3)
+        .sort((left, right) => right[1] - left[1])
+        .slice(0, FORCED_LABELS)
+        .map(([relativePath]) => relativePath),
+    );
     graph.nodes.forEach((node, index) => {
       const angle = index * 2.399963229728653;
       const radius = Math.sqrt(index + 1);
       const degree = degrees.get(node.relativePath) ?? 0;
       displayGraph.addNode(node.relativePath, {
         color: degree > 0 ? colors.linked : colors.node,
-        forceLabel: degree > 3,
+        forceLabel: hubs.has(node.relativePath),
         hidden: !visible.has(node.relativePath),
         label: node.title,
         size: Math.min(9, 2.7 + Math.sqrt(degree) * 1.2),
@@ -216,9 +229,13 @@ export const GraphView = ({
       });
     });
     graph.edges.forEach((edge, index) => {
+      // A note can link to the same note more than once (a link and a
+      // wiki-link, two headings); the picture needs one line per pair, and
+      // a simple graph throws on the second.
       if (
         displayGraph.hasNode(edge.source) &&
-        displayGraph.hasNode(edge.target)
+        displayGraph.hasNode(edge.target) &&
+        !displayGraph.hasDirectedEdge(edge.source, edge.target)
       ) {
         displayGraph.addDirectedEdgeWithKey(
           `${edge.source}\u0000${edge.target}\u0000${index}`,
