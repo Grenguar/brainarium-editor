@@ -958,10 +958,10 @@ mod tests {
         let first_barrier = Arc::clone(&barrier);
         let first = thread::spawn(move || {
             first_barrier.wait();
-            first_vault.create_directory("clients/air-canada")
+            first_vault.create_directory("clients/acme")
         });
         barrier.wait();
-        let second = vault.create_directory("clients/air-canada");
+        let second = vault.create_directory("clients/acme");
 
         let first = first
             .join()
@@ -969,7 +969,7 @@ mod tests {
             .expect("create directory");
         let second = second.expect("create directory");
         assert!(first.created || second.created);
-        assert!(fixture.path.join("clients/air-canada").is_dir());
+        assert!(fixture.path.join("clients/acme").is_dir());
     }
 
     #[test]

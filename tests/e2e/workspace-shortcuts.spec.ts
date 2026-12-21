@@ -63,7 +63,7 @@ const treeRow = (name: string) => {
 let page: Page | undefined;
 let fixtureRoot = "";
 let userDataDirectory = "";
-const githubPlanPath = "soroka-tech/projects/hackathons/webmcp/github-plan.md";
+const githubPlanPath = "studio/projects/hackathons/webmcp/github-plan.md";
 const githubPlanSource = "# GitHub plan\n\nShip the working plan first.\n";
 
 async function packagedExecutable(): Promise<string> {
@@ -356,7 +356,7 @@ test("reveals changed nested files and offers copy actions from their context me
     "utf8",
   );
 
-  for (const name of ["soroka-tech", "projects", "hackathons", "webmcp"]) {
+  for (const name of ["studio", "projects", "hackathons", "webmcp"]) {
     await expect(
       page.getByRole("treeitem", { exact: true, name }),
     ).toHaveAttribute("aria-expanded", "true");
@@ -723,7 +723,7 @@ test("counts changed notes per folder and clears them from the Changes inbox", a
 
   const changedFolder = page.getByRole("treeitem", {
     exact: true,
-    name: "soroka-tech",
+    name: "studio",
   });
   await expect(changedFolder).toHaveAccessibleDescription(
     "1 changed since reviewed",

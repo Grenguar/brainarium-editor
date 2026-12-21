@@ -4,7 +4,7 @@ Research date: 2026-08-25. Primary/official sources were preferred. Facts below 
 
 ## Current second-brain corpus
 
-Local inspection of `/Users/igorsoroka/development/brain` found:
+Local inspection of a real personal second-brain folder found:
 
 - 39 Markdown files and no CSV files yet.
 - YAML frontmatter with fields such as title, date, tags, client, status, and source.

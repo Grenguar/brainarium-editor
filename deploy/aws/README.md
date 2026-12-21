@@ -48,14 +48,14 @@ What this does **not** protect against is an agent you gave `rw` writing bad con
 
 ## First deployment
 
-Run everything from the repository root on your Mac, with `AWS_PROFILE=igor` and Docker running.
+Run everything from the repository root on your Mac, with `AWS_PROFILE=my-profile` and Docker running.
 
 1. **Tailnet policy.** Merge [`tailscale-policy.hujson`](tailscale-policy.hujson) in the admin console.
 2. **Tailscale auth.** The key is used only for the node's first login; after that the node runs on its saved state. Use either:
    - **An OAuth client** (does not expire): admin console → Settings → Trust credentials → OAuth client, with the _Auth Keys → Write_ scope and the tag `tag:brainarium`. Store its secret in SSM with a suffix:
 
      ```sh
-     read -rs TS_SECRET && aws ssm put-parameter --profile igor --region eu-west-1 \
+     read -rs TS_SECRET && aws ssm put-parameter --profile my-profile --region eu-west-1 \
        --type SecureString --name /brainarium/ts_authkey \
        --value "${TS_SECRET}?ephemeral=false&preauthorized=true" && unset TS_SECRET
      ```
@@ -63,7 +63,7 @@ Run everything from the repository root on your Mac, with `AWS_PROFILE=igor` and
    - **An auth key** (simpler, expires after at most 90 days): Settings → Keys → Generate auth key, _Reusable_ on, _Ephemeral_ off, tag `tag:brainarium`. Store it **without** a suffix:
 
      ```sh
-     read -rs TS_KEY && aws ssm put-parameter --profile igor --region eu-west-1 \
+     read -rs TS_KEY && aws ssm put-parameter --profile my-profile --region eu-west-1 \
        --type SecureString --name /brainarium/ts_authkey --value "$TS_KEY" && unset TS_KEY
      ```
 
@@ -73,36 +73,38 @@ Run everything from the repository root on your Mac, with `AWS_PROFILE=igor` and
 3. **MCP tokens.** Start with an empty list, then issue one token per agent host. Each script run prints the token once:
 
    ```sh
-   aws ssm put-parameter --profile igor --region eu-west-1 --type SecureString \
+   aws ssm put-parameter --profile my-profile --region eu-west-1 --type SecureString \
      --name /brainarium/mcp_tokens --value '[]'
-   AWS_PROFILE=igor deploy/aws/new-mcp-token.sh hermes rw notes
+   AWS_PROFILE=my-profile deploy/aws/new-mcp-token.sh my-agent rw notes
    ```
 
 4. **Deploy.**
    - The first run creates the stack with no task, builds both images for ARM64, pushes them, and then starts the task:
 
      ```sh
-     AWS_PROFILE=igor deploy/aws/deploy.sh
+     PARAMETERS="TailnetDomain=<tailnet>.ts.net AllowedLogins=you@github" \
+       AWS_PROFILE=my-profile deploy/aws/deploy.sh
      ```
 
+   - `TailnetDomain` is your tailnet's MagicDNS domain (Tailscale admin console → DNS). `AllowedLogins` is a comma-separated list of the Tailscale logins that may use the web client, sync, and MCP. Neither has a default.
    - Run the same command again for every update. A redeploy restarts the task, which takes about a minute.
    - If the region is at its VPC limit (5 by default), run in an existing VPC whose subnets route to an internet gateway, such as the default VPC. Pass the same `PARAMETERS` on every later run:
 
      ```sh
-     PARAMETERS="ExistingVpcId=vpc-… ExistingSubnetA=subnet-… ExistingSubnetB=subnet-…" \
-       AWS_PROFILE=igor deploy/aws/deploy.sh
+     PARAMETERS="TailnetDomain=<tailnet>.ts.net AllowedLogins=you@github ExistingVpcId=vpc-… ExistingSubnetA=subnet-… ExistingSubnetB=subnet-…" \
+       AWS_PROFILE=my-profile deploy/aws/deploy.sh
      ```
 5. **Add a vault.**
    - Create one in the browser with _New vault_, or link a desktop folder with _Sync with cloud_.
    - To upload an existing vault in one go:
 
      ```sh
-     aws s3 sync ~/path/to/vault "s3://brainarium-vaults-$(aws sts get-caller-identity --profile igor --query Account --output text)-eu-west-1/vaults/notes/" \
-       --profile igor --exclude '.brainarium/*' --exclude '*.DS_Store'
+     aws s3 sync ~/path/to/vault "s3://brainarium-vaults-$(aws sts get-caller-identity --profile my-profile --query Account --output text)-eu-west-1/vaults/notes/" \
+       --profile my-profile --exclude '.brainarium/*' --exclude '*.DS_Store'
      ```
 
      Files uploaded straight to S3 appear in the task within seconds. Every file operation runs as root through the S3 Files access point, so the apps can edit these files even though S3 Files gives them its default `root:root 0644`.
-6. **Phone.** Open `https://brainarium.magpie-stairs.ts.net`, pick a vault, then choose Share → Add to Home Screen.
+6. **Phone.** Open `https://brainarium.<tailnet>.ts.net`, pick a vault, then choose Share → Add to Home Screen.
 
 ## Connecting agents
 
@@ -111,15 +113,15 @@ Use `/mcp/<vault>` for read-write access and `/mcp/ro/<vault>` for read-only.
 **Claude Code (on your Mac)** is identified by your Tailscale login, so it needs no token:
 
 ```sh
-claude mcp add --transport http brainarium https://brainarium.magpie-stairs.ts.net/mcp/notes
-claude mcp add --transport http brainarium-ro https://brainarium.magpie-stairs.ts.net/mcp/ro/notes
+claude mcp add --transport http brainarium https://brainarium.<tailnet>.ts.net/mcp/notes
+claude mcp add --transport http brainarium-ro https://brainarium.<tailnet>.ts.net/mcp/ro/notes
 ```
 
 **Codex** (`~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.brainarium]
-url = "https://brainarium.magpie-stairs.ts.net/mcp/notes"
+url = "https://brainarium.<tailnet>.ts.net/mcp/notes"
 ```
 
 **Hermes** (`~/.hermes/config.yaml` on the Hermes host, a tagged node):
@@ -127,7 +129,7 @@ url = "https://brainarium.magpie-stairs.ts.net/mcp/notes"
 ```yaml
 mcp_servers:
   brainarium:
-    url: https://brainarium.magpie-stairs.ts.net/mcp/notes
+    url: https://brainarium.<tailnet>.ts.net/mcp/notes
     headers:
       Authorization: Bearer ${BRAINARIUM_MCP_TOKEN}
 ```
@@ -141,15 +143,15 @@ Keep the token in Hermes's environment file rather than in the YAML, and check t
 
 ## Operations
 
-- **Logs:** `aws logs tail /ecs/brainarium --follow --profile igor --region eu-west-1`
+- **Logs:** `aws logs tail /ecs/brainarium --follow --profile my-profile --region eu-west-1`
 - **Shell in a container (break-glass):**
 
   ```sh
-  aws ecs execute-command --profile igor --region eu-west-1 --cluster brainarium \
+  aws ecs execute-command --profile my-profile --region eu-west-1 --cluster brainarium \
     --task <task-id> --container web --interactive --command /bin/sh
   ```
 
-- **Stop the task:** `AWS_PROFILE=igor deploy/aws/deploy.sh --stop`. The bucket and its vaults stay.
+- **Stop the task:** `AWS_PROFILE=my-profile deploy/aws/deploy.sh --stop`. The bucket and its vaults stay.
 - **Restore a file:**
 
   ```sh
@@ -165,7 +167,7 @@ Keep the token in Hermes's environment file rather than in the YAML, and check t
 ## Checks after the first deployment
 
 - [ ] `nmap -Pn <task public IP>` shows no open ports.
-- [ ] `https://brainarium.magpie-stairs.ts.net` opens on your phone. A device outside the policy cannot connect.
+- [ ] `https://brainarium.<tailnet>.ts.net` opens on your phone. A device outside the policy cannot connect.
 - [ ] From Hermes, a request with its token can list files, and a request without it returns 401.
 - [ ] A note edited in the browser appears in the bucket within about a minute: `aws s3 ls s3://<bucket>/vaults/notes/`.
 - [ ] After `aws ecs stop-task` (simulating a Spot interruption), the replacement task comes back on the same Tailscale name with the same vaults.

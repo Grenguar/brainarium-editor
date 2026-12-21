@@ -15,7 +15,7 @@ describe("validatedExternalUrl", () => {
   it.each([
     "javascript:alert(1)",
     "data:text/html,hello",
-    "file:///Users/igorsoroka/secret.txt",
+    "file:///Users/example/secret.txt",
     "//example.com/path",
     "https://name:password@example.com/",
     " https://example.com",
