@@ -6,7 +6,7 @@ import type {
   CloudLinkRequest,
   CloudSyncStatus,
 } from "../shared/contracts/cloud-sync";
-import { cloudOrigin } from "../shared/contracts/cloud-sync";
+import { cloudOrigin, isSyncablePath } from "../shared/contracts/cloud-sync";
 import { isValidVaultName } from "../shared/vault-names";
 import {
   CloudOfflineError,
@@ -33,14 +33,37 @@ export const cloudListFailureMessage = (error: unknown): string => {
   }
   return error instanceof Error ? error.message : "That did not work.";
 };
-import { type SyncBase, syncFolder } from "./cloud-sync-engine";
-import { VersionCache } from "./sync-files";
+import {
+  pathsToTransfer,
+  type SyncBase,
+  syncFolder,
+  type SyncManifest,
+} from "./cloud-sync-engine";
+import { scanSyncManifest, VersionCache } from "./sync-files";
 
 type CloudLink = {
   base: SyncBase;
+  /** When a file last moved in either direction. */
+  lastChangeAt?: string;
   lastSyncedAt?: string;
   origin: string;
   vault: string;
+};
+
+/** The base two sides agree on when nothing needs copying: each path's version. */
+const agreedBase = (local: SyncManifest): SyncBase =>
+  Object.fromEntries(
+    [...local.values()]
+      .filter((entry) => isSyncablePath(entry.path))
+      .map((entry) => [entry.path, entry.version]),
+  );
+
+const sameBase = (left: SyncBase, right: SyncBase): boolean => {
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => left[key] === right[key])
+  );
 };
 
 type LinkFile = { links: Record<string, CloudLink>; version: 1 };
@@ -70,6 +93,8 @@ type Runtime = {
   abort?: AbortController;
   cache: VersionCache;
   debounce?: NodeJS.Timeout;
+  /** The cloud manifest last fetched, and its ETag for a cheap re-check. */
+  remote?: { etag: string; manifest: SyncManifest };
   rerun: boolean;
   running?: Promise<void>;
   status: CloudSyncStatus;
@@ -77,8 +102,11 @@ type Runtime = {
 
 /**
  * Keeps linked desktop folders in sync with their cloud vaults (ADR-008):
- * every half minute, shortly after a local edit, and on request. Links and
- * their last agreed versions persist in the app's data directory.
+ * shortly after a local edit, on request, and on a periodic check. A check
+ * that finds nothing to copy is silent: it compares a local scan with the
+ * cloud manifest (a 304 when the cloud is unchanged) and never reports
+ * "syncing". Links and their last agreed versions persist in the app's data
+ * directory.
  */
 export class CloudSyncService {
   private links: Record<string, CloudLink> = {};
@@ -98,8 +126,13 @@ export class CloudSyncService {
     await this.load();
     this.timer ??= setInterval(() => {
       for (const root of Object.keys(this.links)) void this.syncNow(root);
-    }, this.options.intervalMs ?? 30_000);
+    }, this.options.intervalMs ?? 60_000);
     this.timer.unref();
+    for (const root of Object.keys(this.links)) void this.syncNow(root);
+  }
+
+  /** Checks every linked folder now, for example when the app comes forward. */
+  checkAll(): void {
     for (const root of Object.keys(this.links)) void this.syncNow(root);
   }
 
@@ -221,34 +254,77 @@ export class CloudSyncService {
       });
       return;
     }
-    this.setStatus(root, runtime, { state: "syncing" });
     runtime.abort = new AbortController();
     try {
+      const client = this.client(link.origin);
+      const [local, reply] = await Promise.all([
+        scanSyncManifest(root, runtime.cache),
+        client.manifestIfChanged(link.vault, runtime.remote?.etag),
+      ]);
+      let remote: SyncManifest;
+      if (reply.unchanged) {
+        remote = runtime.remote!.manifest;
+      } else {
+        remote = reply.manifest;
+        runtime.remote = reply.etag
+          ? { etag: reply.etag, manifest: reply.manifest }
+          : undefined;
+      }
+      if (this.links[root] !== link) return;
+
+      const now = new Date().toISOString();
+      if (pathsToTransfer(local, remote).length === 0) {
+        // Both sides already agree: record it without a visible pass.
+        const base = agreedBase(local);
+        link.lastSyncedAt = now;
+        if (!sameBase(base, link.base)) {
+          link.base = base;
+          await this.save();
+        }
+        this.setStatus(root, runtime, {
+          lastSyncedAt: now,
+          message: undefined,
+          progress: undefined,
+          state: "idle",
+        });
+        return;
+      }
+
+      this.setStatus(root, runtime, { message: undefined, state: "syncing" });
       const outcome = await syncFolder({
         base: link.base,
-        signal: runtime.abort.signal,
-        client: this.client(link.origin),
+        client,
         deviceId: this.options.deviceId,
-        localCache: runtime.cache,
+        localManifest: local,
         localRoot: root,
+        onProgress: (progress) =>
+          this.setStatus(root, runtime, { progress, state: "syncing" }),
+        remoteManifest: remote,
+        signal: runtime.abort.signal,
         trash: this.options.trash,
         vault: link.vault,
       });
+      // The pass changed the cloud; fetch its manifest in full next time.
+      runtime.remote = undefined;
       // The link may have been removed while the pass ran.
       if (this.links[root] !== link) return;
       link.base = outcome.base;
       link.lastSyncedAt = new Date().toISOString();
+      if (outcome.changed > 0) link.lastChangeAt = link.lastSyncedAt;
       await this.save();
       this.setStatus(root, runtime, {
         conflicts: outcome.conflicts.length,
+        lastChangeAt: link.lastChangeAt,
         lastSyncedAt: link.lastSyncedAt,
         message:
           outcome.failures.length > 0
             ? `${outcome.failures.length} file(s) could not be synced.`
             : undefined,
+        progress: undefined,
         state: "idle",
       });
     } catch (error) {
+      runtime.remote = undefined;
       this.setStatus(root, runtime, {
         message:
           error instanceof CloudOfflineError
@@ -256,6 +332,7 @@ export class CloudSyncService {
             : error instanceof Error
               ? error.message
               : "Sync failed.",
+        progress: undefined,
         state: error instanceof CloudOfflineError ? "offline" : "error",
       });
     }
@@ -271,10 +348,12 @@ export class CloudSyncService {
     const previous = runtime.status.linked ? runtime.status : undefined;
     runtime.status = {
       conflicts: update.conflicts ?? previous?.conflicts ?? 0,
+      lastChangeAt: update.lastChangeAt ?? link.lastChangeAt,
       lastSyncedAt: update.lastSyncedAt ?? link.lastSyncedAt,
       linked: true,
-      message: update.message,
+      message: "message" in update ? update.message : previous?.message,
       origin: link.origin,
+      progress: "progress" in update ? update.progress : previous?.progress,
       state: update.state ?? previous?.state ?? "idle",
       vault: link.vault,
     };
@@ -291,6 +370,7 @@ export class CloudSyncService {
         status: link
           ? {
               conflicts: 0,
+              lastChangeAt: link.lastChangeAt,
               lastSyncedAt: link.lastSyncedAt,
               linked: true,
               origin: link.origin,

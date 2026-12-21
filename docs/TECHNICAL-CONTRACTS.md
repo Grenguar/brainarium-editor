@@ -63,6 +63,7 @@ This is intentional authority separation: the built-in Codex provider remains pr
 - **Routing.** RPC calls use `POST /api/v/<vault>/rpc/<method>`, and events use `GET /api/v/<vault>/events`. Each vault has its own `VaultContext`, its own event subscribers, and its own data directory `<BRAINARIUM_SERVER_DATA>/vaults/<vault>/`. An error message never includes another vault's name or path.
 - **Desktop sync API.**
   - `GET /api/v/<vault>/sync/manifest` lists every syncable file up to the size cap as `{path, version, size}`, where `version` is the SHA-256 of the file's bytes.
+  - The manifest carries a strong `ETag` that changes exactly when a path or a version does. A request whose `If-None-Match` equals it gets `304` with no body.
   - A file is syncable when it is a regular, non-hidden file of a kind Brainarium shows (the supported documents, PDF, and images) and no folder on its path is hidden or ignored (`.git`, `node_modules`). Other files stay on the device that made them. Both sides apply the same rule, and the sync API refuses any other path.
   - When the rule excludes a file that an earlier pass synced, the next pass stops tracking it and deletes neither copy.
   - `GET …/sync/file?path=` returns the bytes and their version.
@@ -70,6 +71,7 @@ This is intentional authority separation: the built-in Codex provider remains pr
   - `DELETE …/sync/file?path=&base=` removes the file only if the version still matches.
   - A version mismatch returns 409 with the current version.
   - Requests without an `Origin` header must carry `X-Brainarium-Client: desktop`. Requests that send `Origin` follow the web rules above.
+  - The desktop app checks a linked folder about once a minute, when the app comes to the front, shortly after a local change, and on Sync now. A check scans the folder and asks for the manifest with `If-None-Match`. When no syncable path differs between the two sides, it records the agreed versions and reports idle without starting a pass. Only a pass that copies or removes files reports `syncing`, with how many of the differing files it has settled.
 - **MCP over HTTP.**
   - `brainarium-mcp --http 127.0.0.1:<port>` serves streamable HTTP at `/mcp/<vault>` and `/mcp/ro/<vault>`.
   - A caller presents either an allowlisted `Tailscale-User-Login` or `Authorization: Bearer <token>`. Tokens come from `BRAINARIUM_MCP_TOKENS` as SHA-256 hashes, each with a scope (`ro` or `rw`) and a vault list; the token is compared in constant time.

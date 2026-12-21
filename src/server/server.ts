@@ -361,6 +361,16 @@ export async function startBrainariumServer(
       response.end(reply.bytes);
       return;
     }
+    if (!("json" in reply)) {
+      response.writeHead(304, {
+        ...baseHeaders,
+        "cache-control": "no-store",
+        etag: reply.etag,
+      });
+      response.end();
+      return;
+    }
+    if (reply.etag) response.setHeader("etag", reply.etag);
     send(response, reply.status, encodeWire(reply.json));
   };
 

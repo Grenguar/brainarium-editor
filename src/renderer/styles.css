@@ -17,6 +17,8 @@
   --br-accent-strong: #843b28;
   --br-accent-soft: #d86d45;
   --br-danger: #a03d28;
+  --br-success: #2f6f4a;
+  --br-warning: #8a5a00;
   --br-focus: #c95837;
   --br-code: #3d4944;
   --br-badge: rgb(39 51 48 / 11%);
@@ -51,6 +53,8 @@
   --br-accent-strong: #ffc2a8;
   --br-accent-soft: #e88a64;
   --br-danger: #ff9d85;
+  --br-success: #8fd3a5;
+  --br-warning: #f2c46d;
   --br-focus: #ffc06f;
   --br-code: #e6eee8;
   --br-badge: rgb(245 241 230 / 14%);
@@ -2429,11 +2433,6 @@ kbd {
   font-weight: 600;
 }
 
-.cloud-sync .cloud-sync-create {
-  color: var(--br-text);
-  font-weight: 600;
-}
-
 .cloud-sync-error {
   font-size: 0.8rem;
   margin-top: 0;
@@ -2490,6 +2489,176 @@ kbd {
     background: var(--br-surface-raised);
     color: var(--br-text);
   }
+}
+
+/* Real buttons, not text links: a bordered secondary style, a filled
+ * primary one for the step that moves the person forward, and a quiet one
+ * for leaving. */
+.cloud-sync .cloud-sync-button {
+  background: var(--br-surface-raised);
+  border: 1px solid var(--br-separator);
+  color: var(--br-text);
+  font-weight: 600;
+  padding: 0.35rem 0.75rem;
+  text-align: center;
+}
+
+.cloud-sync .cloud-sync-button-primary {
+  background: var(--br-text);
+  border-color: var(--br-text);
+  color: var(--br-surface);
+}
+
+.cloud-sync .cloud-sync-button-quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--br-muted);
+  font-weight: 500;
+}
+
+.cloud-sync .cloud-sync-button:focus-visible:not(:disabled) {
+  outline: var(--br-focus-ring);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .cloud-sync .cloud-sync-button:hover:not(:disabled) {
+    background: var(--br-hover);
+    color: var(--br-text);
+  }
+
+  .cloud-sync .cloud-sync-button-primary:hover:not(:disabled) {
+    background: var(--br-text-hover);
+    color: var(--br-surface);
+  }
+}
+
+.cloud-sync-vaults > .cloud-sync-button {
+  justify-self: start;
+}
+
+.cloud-sync .cloud-sync-open {
+  align-items: center;
+  color: var(--br-text);
+  display: flex;
+  gap: 0.5rem;
+}
+
+.cloud-sync-icon {
+  fill: none;
+  flex: none;
+  height: 1.15rem;
+  stroke: currentcolor;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+  width: 1.15rem;
+}
+
+/* Linked: a small card with the vault, where it lives, and one status line. */
+.cloud-sync-linked {
+  gap: 0.6rem;
+}
+
+.cloud-sync-header {
+  align-items: center;
+  display: flex;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.cloud-sync-header .cloud-sync-icon {
+  color: var(--br-muted);
+  height: 1.35rem;
+  width: 1.35rem;
+}
+
+.cloud-sync-heading {
+  min-width: 0;
+}
+
+.cloud-sync-title {
+  font-size: 0.9rem;
+  font-weight: 650;
+  margin: 0;
+}
+
+.cloud-sync-host {
+  color: var(--br-muted);
+  font-size: 0.75rem;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cloud-sync-status {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.cloud-sync-linked .cloud-sync-state {
+  align-items: center;
+  display: flex;
+  font-weight: 600;
+  gap: 0.45rem;
+}
+
+.cloud-sync-dot {
+  background: var(--br-success);
+  border-radius: 50%;
+  flex: none;
+  height: 0.5rem;
+  width: 0.5rem;
+}
+
+.cloud-sync-linked[data-tone="busy"] .cloud-sync-dot {
+  animation: cloud-sync-pulse 1.2s ease-in-out infinite;
+  background: var(--br-accent);
+}
+
+.cloud-sync-linked[data-tone="warn"] .cloud-sync-dot {
+  background: var(--br-warning);
+}
+
+.cloud-sync-linked[data-tone="error"] .cloud-sync-dot {
+  background: var(--br-danger);
+}
+
+@keyframes cloud-sync-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cloud-sync-linked[data-tone="busy"] .cloud-sync-dot {
+    animation: none;
+  }
+}
+
+.cloud-sync-detail {
+  color: var(--br-muted);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  margin: 0 0 0 0.95rem;
+}
+
+.cloud-sync-progress {
+  accent-color: var(--br-accent);
+  height: 0.3rem;
+  width: 100%;
+}
+
+.cloud-sync-more summary {
+  color: var(--br-muted);
+  cursor: default;
+  font-size: 0.8rem;
+  padding: 0.3rem 0;
+}
+
+.cloud-sync-more[open] {
+  display: grid;
+  gap: 0.45rem;
 }
 
 .recent-vaults-toggle {

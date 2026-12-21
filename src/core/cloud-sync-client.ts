@@ -50,11 +50,42 @@ export class CloudSyncClient {
   }
 
   async manifest(vault: string): Promise<Map<string, SyncManifestEntry>> {
-    const entries = await this.json<SyncManifestEntry[]>(
+    const reply = await this.manifestIfChanged(vault);
+    if (reply.unchanged) throw new CloudRequestError(304, "Not modified.");
+    return reply.manifest;
+  }
+
+  /**
+   * The cloud manifest, unless it still matches `etag`: the server then
+   * answers 304 with no body, so checking an unchanged vault costs one small
+   * request. Servers without ETag support always send the manifest.
+   */
+  async manifestIfChanged(
+    vault: string,
+    etag?: string,
+  ): Promise<
+    | { unchanged: true }
+    | {
+        etag?: string;
+        manifest: Map<string, SyncManifestEntry>;
+        unchanged: false;
+      }
+  > {
+    const response = await this.request(
       syncManifestPath(vault),
       { method: "GET" },
+      etag ? { "if-none-match": etag } : {},
     );
-    return new Map(entries.map((entry) => [entry.path, entry]));
+    if (etag && response.status === 304) return { unchanged: true };
+    if (!response.ok) throw await this.failure(response);
+    const entries = (
+      decodeWire(await response.text()) as { result: SyncManifestEntry[] }
+    ).result;
+    return {
+      etag: response.headers.get("etag") ?? undefined,
+      manifest: new Map(entries.map((entry) => [entry.path, entry])),
+      unchanged: false,
+    };
   }
 
   async download(
@@ -126,7 +157,11 @@ export class CloudSyncClient {
     return (decodeWire(await response.text()) as { result: T }).result;
   }
 
-  private async request(path: string, init: RequestInit): Promise<Response> {
+  private async request(
+    path: string,
+    init: RequestInit,
+    headers: Record<string, string> = {},
+  ): Promise<Response> {
     try {
       return await this.fetchImpl(`${this.origin}${path}`, {
         ...init,
@@ -136,6 +171,7 @@ export class CloudSyncClient {
               ? "application/octet-stream"
               : "application/json",
           [WEB_CLIENT_HEADER]: DESKTOP_CLIENT_HEADER_VALUE,
+          ...headers,
           ...this.extraHeaders,
         },
         signal: AbortSignal.timeout(30_000),

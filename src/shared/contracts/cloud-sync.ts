@@ -71,9 +71,14 @@ export type CloudSyncStatus =
       linked: true;
       /** Files saved as `*.sync-conflict-*` copies in the most recent sync. */
       conflicts: number;
+      /** When a file last moved in either direction. */
+      lastChangeAt?: string;
+      /** When both sides were last confirmed to agree. */
       lastSyncedAt?: string;
       message?: string;
       origin: string;
+      /** Files settled so far in a pass that copies or removes files. */
+      progress?: { done: number; total: number };
       state: CloudSyncState;
       vault: string;
     };

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { RecentVault } from "../shared/contracts/vault";
 import {
   CloudVaultChoices,
+  describeSync,
   newVaultNameProblem,
   serverAddressProblem,
 } from "./cloud-sync-panel";
@@ -71,5 +72,80 @@ describe("cloud vault choices", () => {
     expect(
       serverAddressProblem("https://brainarium.tailnet.ts.net"),
     ).toBeUndefined();
+  });
+});
+
+describe("sync status wording", () => {
+  const now = new Date("2026-12-21T18:30:00");
+  const linked = {
+    conflicts: 0,
+    linked: true as const,
+    origin: "https://brainarium.example.ts.net",
+    state: "idle" as const,
+    vault: "brain",
+  };
+  const clock = (iso: string) =>
+    new Date(iso).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+  it("reads as up to date after quiet checks, with the last real change", () => {
+    const summary = describeSync(
+      {
+        ...linked,
+        lastChangeAt: new Date("2026-12-21T18:17:00").toISOString(),
+        lastSyncedAt: new Date("2026-12-21T18:29:00").toISOString(),
+      },
+      now,
+    );
+    expect(summary.headline).toBe("Up to date");
+    expect(summary.tone).toBe("ok");
+    expect(summary.detail).toBe(
+      `Last change synced ${clock("2026-12-21T18:17:00")}.`,
+    );
+  });
+
+  it("shows how far a pass that moves files has got", () => {
+    expect(
+      describeSync(
+        {
+          ...linked,
+          lastSyncedAt: now.toISOString(),
+          progress: { done: 3, total: 12 },
+          state: "syncing",
+        },
+        now,
+      ),
+    ).toMatchObject({ headline: "Syncing · 3 of 12 files", tone: "busy" });
+    expect(
+      describeSync(
+        { ...linked, progress: { done: 0, total: 2502 }, state: "syncing" },
+        now,
+      ).headline,
+    ).toMatch(/^First sync · 0 of 2[,.\u00a0\u202f]?502 files$/);
+  });
+
+  it("admits when a check is old, offline, or failed", () => {
+    expect(
+      describeSync(
+        {
+          ...linked,
+          lastSyncedAt: new Date("2026-12-21T17:00:00").toISOString(),
+        },
+        now,
+      ).detail,
+    ).toBe(`Last checked ${clock("2026-12-21T17:00:00")}.`);
+    expect(describeSync({ ...linked, state: "offline" }, now)).toMatchObject({
+      headline: "Offline",
+      tone: "warn",
+    });
+    expect(
+      describeSync({ ...linked, message: "Boom.", state: "error" }, now),
+    ).toMatchObject({
+      detail: "Boom.",
+      headline: "Sync stopped",
+      tone: "error",
+    });
   });
 });
