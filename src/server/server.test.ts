@@ -543,6 +543,45 @@ describe("brainarium-server folder sync API", () => {
     expect(root).not.toBe("");
   });
 
+  it("answers an unchanged manifest with 304 and its ETag", async () => {
+    const { port } = await startRootServer({
+      notes: { "note.md": "# Note\n" },
+    });
+    const desktop = { "x-brainarium-client": "desktop" };
+    const first = await syncRequest(
+      port,
+      "GET",
+      "/api/v/notes/sync/manifest",
+      desktop,
+    );
+    const etag = first.headers.etag as string;
+    expect(first.status).toBe(200);
+    expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+
+    const again = await syncRequest(port, "GET", "/api/v/notes/sync/manifest", {
+      ...desktop,
+      "if-none-match": etag,
+    });
+    expect(again.status).toBe(304);
+    expect(again.body).toBe("");
+
+    await syncRequest(
+      port,
+      "PUT",
+      "/api/v/notes/sync/file?path=new.md&base=none",
+      desktop,
+      "# New\n",
+    );
+    const changed = await syncRequest(
+      port,
+      "GET",
+      "/api/v/notes/sync/manifest",
+      { ...desktop, "if-none-match": etag },
+    );
+    expect(changed.status).toBe(200);
+    expect(changed.headers.etag).not.toBe(etag);
+  });
+
   it("refuses paths outside the vault and stale bases", async () => {
     const { port } = await startRootServer({ notes: { "note.md": "# A\n" } });
     const desktop = { "x-brainarium-client": "desktop" };

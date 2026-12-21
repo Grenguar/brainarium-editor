@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type http from "node:http";
 
 import {
@@ -12,8 +13,25 @@ import { SYNC_MAX_FILE_BYTES } from "../shared/contracts/cloud-sync";
 
 /** What a sync route answers; the server turns it into a response. */
 export type SyncReply =
-  | { json: unknown; status: number }
+  | { etag?: string; json: unknown; status: number }
+  | { etag: string; status: 304 }
   | { bytes: Uint8Array; status: 200; version: string };
+
+/**
+ * A strong ETag for a manifest: it changes exactly when a path or a version
+ * does, so an unchanged vault answers 304 and the desktop app skips the pass.
+ */
+export const manifestEtag = (
+  entries: readonly { path: string; version: string }[],
+): string => {
+  const hash = createHash("sha256");
+  for (const entry of [...entries].sort((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+  )) {
+    hash.update(`${entry.path}\u0000${entry.version}\n`);
+  }
+  return `"${hash.digest("hex")}"`;
+};
 
 const VERSION = /^[0-9a-f]{64}$/;
 
@@ -73,8 +91,12 @@ export class SyncRoutes {
         cache = new VersionCache();
         this.caches.set(root, cache);
       }
-      const manifest = await scanSyncManifest(root, cache);
-      return { json: { result: [...manifest.values()] }, status: 200 };
+      const entries = [...(await scanSyncManifest(root, cache)).values()];
+      const etag = manifestEtag(entries);
+      if (request.headers["if-none-match"] === etag) {
+        return { etag, status: 304 };
+      }
+      return { etag, json: { result: entries }, status: 200 };
     }
     if (action !== "file") {
       return { json: { error: "Not found." }, status: 404 };

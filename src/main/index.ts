@@ -140,7 +140,8 @@ const createWindow = (): void => {
 ipcMain.handle("vault:choose", async (): Promise<unknown> => {
   const result = await dialog.showOpenDialog({
     buttonLabel: "Open vault",
-    properties: ["openDirectory"],
+    // createDirectory adds New Folder on macOS, so a new vault starts here.
+    properties: ["openDirectory", "createDirectory"],
     title: "Choose a Brainarium vault",
   });
 
@@ -368,6 +369,9 @@ app.whenReady().then(() => {
   });
   vaults();
   void cloudSync().start();
+  // Coming back to the app is when edits made on another device matter;
+  // an unchanged cloud costs one 304.
+  app.on("browser-window-focus", () => cloudSync().checkAll());
   desktopShell.install();
   createWindow();
 

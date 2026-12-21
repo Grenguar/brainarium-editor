@@ -26,21 +26,99 @@ const rememberOrigin = (origin: string): void => {
   }
 };
 
-const describe = (status: Extract<CloudSyncStatus, { linked: true }>) => {
-  // Linking returns at once and the first pass runs in the background; it
-  // can take a while, and Stop syncing ends it.
+type LinkedStatus = Extract<CloudSyncStatus, { linked: true }>;
+
+export type SyncSummary = {
+  detail?: string;
+  headline: string;
+  tone: "ok" | "busy" | "warn" | "error";
+};
+
+/** Past this, "Up to date" would claim more than the app knows. */
+const STALE_AFTER_MS = 10 * 60_000;
+
+const clock = (iso: string, now: Date): string => {
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return at.toDateString() === now.toDateString()
+    ? time
+    : `${at.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
+};
+
+/**
+ * What the linked panel says. Quiet checks keep "Up to date"; only a pass
+ * that moves files reads as syncing, with how far it has got.
+ */
+export const describeSync = (
+  status: LinkedStatus,
+  now: Date = new Date(),
+): SyncSummary => {
+  const conflicts =
+    status.conflicts > 0
+      ? `${status.conflicts} conflict ${status.conflicts === 1 ? "copy" : "copies"} saved next to the originals.`
+      : undefined;
   if (status.state === "syncing") {
-    return status.lastSyncedAt ? "Syncing…" : "First sync in progress…";
+    const first = !status.lastSyncedAt;
+    const progress = status.progress;
+    return {
+      detail: first ? "The first sync copies the whole folder." : undefined,
+      headline: progress
+        ? `${first ? "First sync" : "Syncing"} · ${progress.done.toLocaleString()} of ${progress.total.toLocaleString()} files`
+        : first
+          ? "Starting the first sync…"
+          : "Syncing…",
+      tone: "busy",
+    };
   }
-  if (status.state === "offline") return "Offline — changes wait here";
-  if (status.state === "error") return status.message ?? "Sync failed";
-  const when = status.lastSyncedAt
-    ? new Date(status.lastSyncedAt).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-    : undefined;
-  return when ? `Synced at ${when}` : "Linked";
+  if (status.state === "offline") {
+    return {
+      detail: "Changes wait on this Mac until Tailscale reconnects.",
+      headline: "Offline",
+      tone: "warn",
+    };
+  }
+  if (status.state === "error") {
+    return {
+      detail: status.message ?? "Sync did not finish. Try Sync now.",
+      headline: "Sync stopped",
+      tone: "error",
+    };
+  }
+  if (!status.lastSyncedAt)
+    return { headline: "Waiting to sync", tone: "busy" };
+  const stale =
+    now.getTime() - new Date(status.lastSyncedAt).getTime() > STALE_AFTER_MS;
+  const details = [
+    status.message,
+    conflicts,
+    stale
+      ? `Last checked ${clock(status.lastSyncedAt, now)}.`
+      : status.lastChangeAt
+        ? `Last change synced ${clock(status.lastChangeAt, now)}.`
+        : undefined,
+  ].filter(Boolean);
+  return {
+    detail: details.length > 0 ? details.join(" ") : undefined,
+    headline: "Up to date",
+    tone: status.message || conflicts ? "warn" : "ok",
+  };
+};
+
+const CloudIcon = (): React.JSX.Element => (
+  <svg aria-hidden="true" className="cloud-sync-icon" viewBox="0 0 24 24">
+    <path d="M7.5 18.5h9.25a4.25 4.25 0 0 0 .62-8.45A5.75 5.75 0 0 0 6.3 9.6 4.5 4.5 0 0 0 7.5 18.5Z" />
+  </svg>
+);
+
+const hostOf = (origin: string): string => {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
 };
 
 /** Why a server address cannot be used yet, or undefined when it can. */
@@ -82,13 +160,18 @@ export const CloudVaultChoices = ({
   onLink: (vault: string, create: boolean) => void;
   vaults: readonly RecentVault[];
 }): React.JSX.Element => {
-  const fieldId = useId();
   const suggested =
     newVaultNameProblem(folderName, vaults) === undefined
       ? folderName
       : undefined;
-  const [name, setName] = useState("");
-  const problem = newVaultNameProblem(name, vaults);
+  const create = (
+    <CreateCloudVault
+      busy={busy}
+      onLink={onLink}
+      suggested={suggested}
+      vaults={vaults}
+    />
+  );
   return (
     <div className="cloud-sync-vaults">
       {vaults.length === 0 ? (
@@ -104,6 +187,7 @@ export const CloudVaultChoices = ({
           </p>
           {vaults.map((vault) => (
             <button
+              className="cloud-sync-button cloud-sync-button-primary"
               disabled={busy}
               key={vault.id}
               type="button"
@@ -114,9 +198,37 @@ export const CloudVaultChoices = ({
           ))}
         </>
       )}
+      {vaults.length > 0 ? (
+        <details className="cloud-sync-more">
+          <summary>Create a new cloud vault instead</summary>
+          {create}
+        </details>
+      ) : (
+        create
+      )}
+    </div>
+  );
+};
+
+const CreateCloudVault = ({
+  busy,
+  onLink,
+  suggested,
+  vaults,
+}: {
+  busy: boolean;
+  onLink: (vault: string, create: boolean) => void;
+  suggested?: string;
+  vaults: readonly RecentVault[];
+}): React.JSX.Element => {
+  const fieldId = useId();
+  const [name, setName] = useState("");
+  const problem = newVaultNameProblem(name, vaults);
+  return (
+    <>
       {suggested ? (
         <button
-          className="cloud-sync-create"
+          className="cloud-sync-button"
           disabled={busy}
           type="button"
           onClick={() => onLink(suggested, true)}
@@ -145,7 +257,7 @@ export const CloudVaultChoices = ({
             </p>
           )}
           <button
-            className="cloud-sync-create"
+            className="cloud-sync-button"
             disabled={busy || problem !== undefined}
             type="button"
             onClick={() => onLink(name, true)}
@@ -154,7 +266,7 @@ export const CloudVaultChoices = ({
           </button>
         </div>
       )}
-    </div>
+    </>
   );
 };
 
@@ -246,16 +358,43 @@ export const CloudSyncPanel = ({
     });
 
   if (status.linked) {
+    const summary = describeSync(status);
+    const progress = status.state === "syncing" ? status.progress : undefined;
     return (
-      <section className="cloud-sync" aria-label="Cloud sync">
-        <p className="cloud-sync-label">Cloud · {status.vault}</p>
-        <p className="cloud-sync-state" role="status">
-          {describe(status)}
-          {status.conflicts > 0 &&
-            ` · ${status.conflicts} conflict ${status.conflicts === 1 ? "copy" : "copies"}`}
-        </p>
+      <section
+        aria-label="Cloud sync"
+        className="cloud-sync cloud-sync-linked"
+        data-tone={summary.tone}
+      >
+        <div className="cloud-sync-header">
+          <CloudIcon />
+          <div className="cloud-sync-heading">
+            <p className="cloud-sync-title">{status.vault}</p>
+            <p className="cloud-sync-host" title={status.origin}>
+              {hostOf(status.origin)}
+            </p>
+          </div>
+        </div>
+        <div className="cloud-sync-status" role="status">
+          <p className="cloud-sync-state">
+            <span aria-hidden="true" className="cloud-sync-dot" />
+            {summary.headline}
+          </p>
+          {summary.detail && (
+            <p className="cloud-sync-detail">{summary.detail}</p>
+          )}
+        </div>
+        {progress && (
+          <progress
+            aria-label="Sync progress"
+            className="cloud-sync-progress"
+            max={progress.total}
+            value={progress.done}
+          />
+        )}
         <div className="cloud-sync-actions">
           <button
+            className="cloud-sync-button"
             disabled={busy || status.state === "syncing"}
             type="button"
             onClick={() =>
@@ -265,6 +404,7 @@ export const CloudSyncPanel = ({
             Sync now
           </button>
           <button
+            className="cloud-sync-button cloud-sync-button-quiet"
             disabled={busy}
             type="button"
             onClick={() => {
@@ -281,7 +421,7 @@ export const CloudSyncPanel = ({
           </button>
         </div>
         {error && (
-          <p className="error" role="alert">
+          <p className="error cloud-sync-error" role="alert">
             {error}
           </p>
         )}
@@ -298,6 +438,7 @@ export const CloudSyncPanel = ({
           type="button"
           onClick={() => setIsOpen(true)}
         >
+          <CloudIcon />
           Sync with cloud…
         </button>
       ) : (
@@ -335,13 +476,18 @@ export const CloudSyncPanel = ({
           </p>
           <div className="cloud-sync-actions">
             <button
+              className={`cloud-sync-button${vaults ? "" : " cloud-sync-button-primary"}`}
               disabled={busy || addressProblem !== undefined}
               title={addressProblem}
               type="submit"
             >
               {busy && !vaults ? "Connecting…" : "Find vaults"}
             </button>
-            <button type="button" onClick={() => setIsOpen(false)}>
+            <button
+              className="cloud-sync-button cloud-sync-button-quiet"
+              type="button"
+              onClick={() => setIsOpen(false)}
+            >
               Cancel
             </button>
           </div>

@@ -20,7 +20,11 @@ import {
   CloudRequestError,
   CloudSyncClient,
 } from "./cloud-sync-client";
-import { type SyncBase, syncFolder } from "./cloud-sync-engine";
+import {
+  pathsToTransfer,
+  type SyncBase,
+  syncFolder,
+} from "./cloud-sync-engine";
 
 const OWNER = "owner@example.com";
 const directories: string[] = [];
@@ -102,6 +106,28 @@ const text = (root: string, relativePath: string) =>
   readFile(path.join(root, relativePath), "utf8");
 
 describe("syncFolder", () => {
+  it("lists only syncable paths whose two copies differ", () => {
+    const entry = (path: string, version: string) =>
+      [path, { path, size: 1, version }] as const;
+    const local = new Map([
+      entry("same.md", "a".repeat(64)),
+      entry("edited.md", "b".repeat(64)),
+      entry("only-here.md", "c".repeat(64)),
+      entry("node_modules/x.md", "d".repeat(64)),
+    ]);
+    const remote = new Map([
+      entry("same.md", "a".repeat(64)),
+      entry("edited.md", "e".repeat(64)),
+      entry("only-there.md", "f".repeat(64)),
+    ]);
+    expect(pathsToTransfer(local, remote)).toEqual([
+      "edited.md",
+      "only-here.md",
+      "only-there.md",
+    ]);
+    expect(pathsToTransfer(local, new Map(local))).toEqual([]);
+  });
+
   it("syncs only files Brainarium shows and never enters node_modules", async () => {
     const { cloud, local, sync, trashed } = await setup();
     await put(local, "notes/a.md", "# A\n");

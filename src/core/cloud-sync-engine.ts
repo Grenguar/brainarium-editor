@@ -5,6 +5,7 @@ import {
   CloudRequestError,
   type CloudSyncClient,
 } from "./cloud-sync-client";
+import type { SyncManifestEntry } from "../shared/contracts/cloud-sync";
 import {
   deleteSyncFile,
   readSyncFile,
@@ -13,6 +14,8 @@ import {
   VersionCache,
   writeSyncFile,
 } from "./sync-files";
+
+export type SyncManifest = Map<string, SyncManifestEntry>;
 
 /** The version each path had when both sides last agreed. */
 export type SyncBase = Record<string, string>;
@@ -24,7 +27,13 @@ export type SyncFolderOptions = {
   deviceId: string;
   localCache?: VersionCache;
   localRoot: string;
+  /** A local scan the caller already made; scanned here when absent. */
+  localManifest?: SyncManifest;
   now?: () => Date;
+  /** Reports files settled out of those that differ, as the pass goes. */
+  onProgress?: (progress: { done: number; total: number }) => void;
+  /** The cloud manifest the caller already fetched; fetched here when absent. */
+  remoteManifest?: SyncManifest;
   /** Stops the pass before its next file; finished files keep their result. */
   signal?: AbortSignal;
   /** Removes a local file the cloud deleted; the desktop app uses the OS Trash. */
@@ -41,6 +50,22 @@ export type SyncOutcome = {
   /** Paths that failed for a reason other than being offline. */
   failures: string[];
 };
+
+/**
+ * The syncable paths whose local and cloud copies differ: the files a pass
+ * would copy, remove, or keep both of. Empty means there is nothing to do.
+ */
+export const pathsToTransfer = (
+  local: SyncManifest,
+  remote: SyncManifest,
+): string[] =>
+  [...new Set([...local.keys(), ...remote.keys()])]
+    .filter(
+      (relativePath) =>
+        isSyncablePath(relativePath) &&
+        local.get(relativePath)?.version !== remote.get(relativePath)?.version,
+    )
+    .sort();
 
 /**
  * One pass of desktop folder sync (ADR-008), a three-way comparison of the
@@ -61,9 +86,12 @@ export async function syncFolder(
   const { client, localRoot, vault } = options;
   const now = options.now ?? (() => new Date());
   const [local, remote] = await Promise.all([
-    scanSyncManifest(localRoot, options.localCache),
-    client.manifest(vault),
+    options.localManifest ?? scanSyncManifest(localRoot, options.localCache),
+    options.remoteManifest ?? client.manifest(vault),
   ]);
+  const total = pathsToTransfer(local, remote).length;
+  let done = 0;
+  if (total > 0) options.onProgress?.({ done, total });
   const base: SyncBase = { ...options.base };
   const outcome: SyncOutcome = {
     base,
@@ -125,6 +153,7 @@ export async function syncFolder(
     const localVersion = local.get(relativePath)?.version;
     const remoteVersion = remote.get(relativePath)?.version;
     const baseVersion = base[relativePath];
+    const differs = localVersion !== remoteVersion;
     try {
       if (localVersion === remoteVersion) {
         if (localVersion === undefined) delete base[relativePath];
@@ -172,13 +201,16 @@ export async function syncFolder(
     } catch (error) {
       if (error instanceof CloudOfflineError) throw error;
       if (
-        error instanceof CloudRequestError ||
-        error instanceof SyncPathError
+        !(error instanceof CloudRequestError) &&
+        !(error instanceof SyncPathError)
       ) {
-        outcome.failures.push(relativePath);
-        continue;
+        throw error;
       }
-      throw error;
+      outcome.failures.push(relativePath);
+    }
+    if (differs) {
+      done += 1;
+      options.onProgress?.({ done, total });
     }
   }
   return outcome;

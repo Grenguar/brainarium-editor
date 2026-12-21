@@ -162,6 +162,44 @@ describe("CloudSyncService", () => {
     const status = await service.syncNow(local);
 
     expect(status).toMatchObject({ linked: true, state: "offline" });
+    // An empty folder never had anything to copy, so it never showed a pass.
+    expect(
+      statuses.some((seen) => seen.linked && seen.state === "syncing"),
+    ).toBe(false);
+  });
+
+  it("checks quietly when nothing changed and shows progress when files move", async () => {
+    const { local, origin, root, service, statuses } = await setup();
+    await mkdir(path.join(root, "notes"));
+    await writeFile(path.join(local, "a.md"), "# A\n");
+    await writeFile(path.join(local, "b.md"), "# B\n");
+    await service.link(local, { create: false, origin, vault: "notes" });
+    const first = await service.syncNow(local);
+    expect(first).toMatchObject({ state: "idle" });
+    expect(first.linked && first.lastChangeAt).toBeTruthy();
+    const progress = statuses.flatMap((seen) =>
+      seen.linked && seen.progress ? [seen.progress] : [],
+    );
+    expect(progress.at(-1)).toEqual({ done: 2, total: 2 });
+
+    // Nothing changed on either side: several checks, none of them visible.
+    statuses.length = 0;
+    await service.syncNow(local);
+    await service.syncNow(local);
+    expect(statuses.every((seen) => seen.linked && seen.state === "idle")).toBe(
+      true,
+    );
+    const lastChangeAt = first.linked ? first.lastChangeAt : undefined;
+    const quiet = await service.syncNow(local);
+    expect(quiet.linked && quiet.lastChangeAt).toBe(lastChangeAt);
+
+    // An edit made in the cloud is picked up by the next check.
+    await writeFile(path.join(root, "notes", "a.md"), "# A, edited\n");
+    statuses.length = 0;
+    await service.syncNow(local);
+    expect(await readFile(path.join(local, "a.md"), "utf8")).toBe(
+      "# A, edited\n",
+    );
     expect(
       statuses.some((seen) => seen.linked && seen.state === "syncing"),
     ).toBe(true);
