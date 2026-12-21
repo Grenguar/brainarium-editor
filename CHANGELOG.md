@@ -25,6 +25,7 @@ All notable Brainarium changes are documented here, following the structure of [
 - Choose System, Light, or Dark appearance from the sidebar or, in the desktop app, View ▸ Appearance. Choosing System follows the system again.
 - The graph lists its notes as buttons beside the canvas, filtered by the graph filter, so it works from the keyboard and with VoiceOver; on touch, the first tap highlights a note's links and a second tap or Open opens it.
 - iPhone and iPad text follows the system text size (Dynamic Type).
+- Start a new vault from the desktop app: the Open Vault dialog has a New Folder button on macOS.
 
 ### Changed
 

@@ -140,7 +140,8 @@ const createWindow = (): void => {
 ipcMain.handle("vault:choose", async (): Promise<unknown> => {
   const result = await dialog.showOpenDialog({
     buttonLabel: "Open vault",
-    properties: ["openDirectory"],
+    // createDirectory adds New Folder on macOS, so a new vault starts here.
+    properties: ["openDirectory", "createDirectory"],
     title: "Choose a Brainarium vault",
   });
 
