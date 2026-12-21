@@ -58,7 +58,7 @@ Choose any folder, browse its supported documents (Markdown, CSV, plain text, JS
 
 Prove these boundaries before visual polish:
 
-1. Select `/Users/igorsoroka/development/brain` and render its tree.
+1. Select a real personal vault folder and render its tree.
 2. Round-trip representative frontmatter, wiki-links, tables, tasks, code, and unknown Markdown without unintended changes.
 3. Demonstrate `# ` heading conversion, selection-to-italic, and table insertion in the editing surface.
 4. Spawn `codex app-server`, complete initialization, and stream a non-persistent inline answer.

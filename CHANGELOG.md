@@ -29,6 +29,7 @@ All notable Brainarium changes are documented here, following the structure of [
 
 ### Changed
 
+- `deploy/aws` no longer ships a default tailnet domain or login: pass `TailnetDomain=<tailnet>.ts.net` and `AllowedLogins=you@github` in `PARAMETERS` on the first deploy. Existing stacks keep their values.
 - Cloud sync stays quiet until there is something to sync. A check finds nothing to copy, so the sidebar keeps saying **Up to date** and shows when a file last moved; a pass that does copy files shows how many of how many it has done. Checks run about once a minute, when you come back to the app, and after you save, and an unchanged cloud vault answers with a few bytes instead of its whole file list. The sync panel now has real buttons, the vault and server it syncs with, and a colored status dot.
 - Keyboard shortcuts follow macOS conventions. **Back/Forward** is now <kbd>⌘[</kbd>/<kbd>⌘]</kbd> (<kbd>Alt+←</kbd>/<kbd>Alt+→</kbd> on Windows and Linux); <kbd>⌥←</kbd>/<kbd>⌥→</kbd> still work outside text but no longer steal word navigation in text fields or the editor. <kbd>⌘G</kbd>/<kbd>⇧⌘G</kbd> are now **Find Next/Previous**; **Graph** moved to <kbd>⌥⌘G</kbd> and **Connections** to <kbd>⇧⌥⌘G</kbd> (<kbd>Ctrl+Alt+G</kbd>/<kbd>Ctrl+Shift+Alt+G</kbd> elsewhere). **Toggle sidebar** is <kbd>⌃⌘S</kbd>; <kbd>⇧⌘L</kbd> remains an alias in the desktop app only.
 - Shortcut hints render as symbols in every tooltip, are exposed to assistive technology through `aria-keyshortcuts` instead of button names, and are hidden on touch-only iPhone and iPad.

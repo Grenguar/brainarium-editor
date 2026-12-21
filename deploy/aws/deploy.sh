@@ -2,15 +2,15 @@
 # Build both images for Graviton, push them to this stack's ECR repositories,
 # and roll the single Fargate task (ADR-008).
 #
-#   AWS_PROFILE=igor deploy/aws/deploy.sh                 # build, push, deploy
-#   AWS_PROFILE=igor deploy/aws/deploy.sh --stop          # DesiredCount=0 (keeps the bucket)
+#   AWS_PROFILE=my-profile deploy/aws/deploy.sh                 # build, push, deploy
+#   AWS_PROFILE=my-profile deploy/aws/deploy.sh --stop          # DesiredCount=0 (keeps the bucket)
 #
 # Extra CloudFormation parameters go in PARAMETERS, for example
 #   PARAMETERS="CapacityProvider=FARGATE AllowedLogins=you@github" deploy/aws/deploy.sh
 # The SSM parameters in deploy/aws/README.md must exist before the task starts.
 set -euo pipefail
 
-: "${AWS_PROFILE:?set AWS_PROFILE (this account uses AWS_PROFILE=igor)}"
+: "${AWS_PROFILE:?set AWS_PROFILE (the AWS CLI profile to deploy with)}"
 REGION="${AWS_REGION:-eu-west-1}"
 STACK="${STACK:-brainarium}"
 HERE="$(cd "$(dirname "$0")" && pwd)"

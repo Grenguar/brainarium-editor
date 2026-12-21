@@ -29,10 +29,11 @@ Parameters:
     Description: The tailnet machine name, so the app is at https://<Hostname>.<TailnetDomain>.
   TailnetDomain:
     Type: String
-    Default: magpie-stairs.ts.net
+    AllowedPattern: "[a-z0-9-]+\\.ts\\.net"
+    Description: Your tailnet's MagicDNS domain (Tailscale admin console, DNS page), for example tail1234.ts.net.
   AllowedLogins:
     Type: String
-    Default: Grenguar@github
+    MinLength: 1
     Description: Comma-separated Tailscale logins that may use the web client, sync, and MCP.
   TailscaleAuthKeyParameter:
     Type: String

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Issue an MCP bearer token for an agent host and add its hash to SSM.
 #
-#   AWS_PROFILE=igor deploy/aws/new-mcp-token.sh hermes rw notes,work
-#   AWS_PROFILE=igor deploy/aws/new-mcp-token.sh ollama-box ro '*'
+#   AWS_PROFILE=my-profile deploy/aws/new-mcp-token.sh my-agent rw notes,work
+#   AWS_PROFILE=my-profile deploy/aws/new-mcp-token.sh ollama-box ro '*'
 #
 # Prints the token once; only its SHA-256 is stored. Restart the task
 # (deploy/aws/deploy.sh, or `aws ecs update-service --force-new-deployment`)
@@ -12,7 +12,7 @@ set -euo pipefail
 NAME="${1:?usage: new-mcp-token.sh <name> <ro|rw> <vault,vault|*>}"
 SCOPE="${2:?scope ro or rw}"
 VAULTS="${3:?comma-separated vault names, or *}"
-: "${AWS_PROFILE:?set AWS_PROFILE (this account uses AWS_PROFILE=igor)}"
+: "${AWS_PROFILE:?set AWS_PROFILE (the AWS CLI profile to deploy with)}"
 REGION="${AWS_REGION:-eu-west-1}"
 PARAMETER="${MCP_TOKENS_PARAMETER:-/brainarium/mcp_tokens}"
 case "$SCOPE" in ro | rw) ;; *) echo "scope must be ro or rw" >&2; exit 2 ;; esac
