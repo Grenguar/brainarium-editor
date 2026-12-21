@@ -399,17 +399,23 @@ Resources:
             AccessPointArn: !GetAtt AccessPoint.AccessPointArn
       ContainerDefinitions:
         # Joins the tailnet as tag:brainarium and terminates HTTPS. Its node
-        # state lives in SSM, so the machine name and certificate survive
-        # task replacement.
+        # state lives in SSM, so the machine name survives task replacement.
+        # The HTTPS certificate is kept in TS_STATE_DIR on the shared volume:
+        # without it every new task (a deploy, a Spot interruption) asks
+        # Let's Encrypt again, and five certificates a week for one name
+        # is the limit, after which the site has no certificate at all.
         - Name: tailscale
           Image: !Ref TailscaleImage
           Essential: true
           MemoryReservation: 64
+          MountPoints:
+            - { SourceVolume: data, ContainerPath: /data }
           EntryPoint: [/bin/sh, -c]
           Command:
-            - printf '%s' "$SERVE_JSON" > /tmp/serve.json && exec /usr/local/bin/containerboot
+            - mkdir -p "$TS_STATE_DIR" && chmod 700 "$TS_STATE_DIR" && printf '%s' "$SERVE_JSON" > /tmp/serve.json && exec /usr/local/bin/containerboot
           Environment:
             - { Name: TS_USERSPACE, Value: "true" }
+            - { Name: TS_STATE_DIR, Value: /data/state/tailscale }
             - { Name: TS_HOSTNAME, Value: !Ref Hostname }
             - { Name: TS_AUTH_ONCE, Value: "true" }
             - { Name: TS_EXTRA_ARGS, Value: --advertise-tags=tag:brainarium }
