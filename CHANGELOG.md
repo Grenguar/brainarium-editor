@@ -46,6 +46,8 @@ All notable Brainarium changes are documented here, following the structure of [
 
 ### Fixed
 
+- On iPhone, Back in the top bar works from the first note you open: it returns to the previous note, or to the file list when there is none, instead of staying greyed out. Save above the keyboard keeps the keyboard up, so the tap lands on Save.
+
 - Sync with cloud now copies only the files Brainarium can show — documents, PDFs, and images — and skips `node_modules` and `.git`. A folder that also holds code no longer pushes thousands of source files ahead of your notes; files synced earlier under the old rule are left in place on both sides.
 - Stop syncing works while the first sync of a large folder is still running: linking no longer waits for the whole folder, and stopping ends the pass after the current file. Sync now also waits for the pass it asked for instead of returning after the one already running.
 
