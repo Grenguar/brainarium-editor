@@ -5,9 +5,11 @@ import Sigma from "sigma";
 import {
   drawDiscNodeLabel,
   type NodeHoverDrawingFunction,
+  type NodeLabelDrawingFunction,
 } from "sigma/rendering";
 
 import type { VaultLinkGraph } from "../shared/contracts/vault";
+import { type LabelBox, noteAtLabel } from "./graph-hit";
 import type { ResolvedTheme } from "./theme";
 
 /** Notes whose label is always drawn: the most-linked ones. */
@@ -15,6 +17,11 @@ const FORCED_LABELS = 12;
 
 /** How far from a node a finger may land and still pick it, in CSS pixels. */
 const TOUCH_HIT_RADIUS = 24;
+/**
+ * How far from a node a mouse click may land and still pick it. Sigma picks
+ * only the drawn disc, which is a few pixels wide in a large vault.
+ */
+const POINTER_HIT_RADIUS = 8;
 /** The keyboard list stays short; the filter narrows it. */
 const NODE_LIST_LIMIT = 60;
 
@@ -50,6 +57,26 @@ const themedNodeHover =
     context.fill();
     context.shadowBlur = 0;
     drawDiscNodeLabel(context, data, settings);
+  };
+
+/** Draws a label like Sigma does and remembers where it went. */
+const recordingLabel =
+  (boxes: LabelBox[]): NodeLabelDrawingFunction =>
+  (context, data, settings) => {
+    drawDiscNodeLabel(context, data, settings);
+    // Sigma passes the node key with the display data; the type omits it.
+    const key = (data as { key?: unknown }).key;
+    if (typeof data.label !== "string" || !data.label) return;
+    if (typeof key !== "string") return;
+    context.font = `${settings.labelWeight} ${settings.labelSize}px ${settings.labelFont}`;
+    const half = settings.labelSize / 2 + 2;
+    boxes.push({
+      bottom: data.y + half,
+      key,
+      left: data.x - data.size,
+      right: data.x + data.size + 3 + context.measureText(data.label).width,
+      top: data.y - half,
+    });
   };
 
 export const graphScope = (
@@ -257,8 +284,10 @@ export const GraphView = ({
         },
       });
     }
+    const labelBoxes: LabelBox[] = [];
     const renderer = new Sigma(displayGraph, container, {
       defaultDrawNodeHover: themedNodeHover(colors.surface),
+      defaultDrawNodeLabel: recordingLabel(labelBoxes),
       defaultEdgeColor: colors.edge,
       defaultNodeColor: colors.node,
       labelColor: { color: colors.label },
@@ -295,10 +324,17 @@ export const GraphView = ({
     highlightRef.current = highlight;
     highlight(selectedRef.current);
 
-    /** The nearest visible note within a finger's reach of a point. */
+    // Labels are redrawn every frame; keep only the current frame's boxes.
+    renderer.on("beforeRender", () => {
+      labelBoxes.length = 0;
+    });
+
+    /** The nearest visible note within a finger's or pointer's reach. */
     const nearestNode = (x: number, y: number): string | undefined => {
       let best: string | undefined;
-      let bestDistance = TOUCH_HIT_RADIUS;
+      let bestDistance = coarseRef.current
+        ? TOUCH_HIT_RADIUS
+        : POINTER_HIT_RADIUS;
       displayGraph.forEachNode((key, attributes) => {
         if (attributes.hidden) return;
         const data = renderer.getNodeDisplayData(key);
@@ -321,18 +357,27 @@ export const GraphView = ({
       setSelected(node);
     };
 
+    /** A note under a point: its label, else a node within reach. */
+    const noteAt = (x: number, y: number): string | undefined =>
+      noteAtLabel(labelBoxes, x, y) ?? nearestNode(x, y);
+
     renderer.on("clickNode", ({ node }) => choose(node));
     renderer.on("clickStage", ({ event }) => {
-      if (!coarseRef.current) return;
-      const node = nearestNode(event.x, event.y);
+      const node = noteAt(event.x, event.y);
       if (node) choose(node);
       else setSelected(undefined);
     });
     renderer.on("enterNode", ({ node }) => {
+      container.style.cursor = "pointer";
       if (!coarseRef.current) highlight(node);
     });
     renderer.on("leaveNode", () => {
       if (!coarseRef.current) highlight(selectedRef.current);
+    });
+    // Show that a label or a nearby node can be clicked.
+    renderer.on("moveBody", ({ event }) => {
+      if (coarseRef.current) return;
+      container.style.cursor = noteAt(event.x, event.y) ? "pointer" : "";
     });
     return () => {
       highlightRef.current = () => undefined;
