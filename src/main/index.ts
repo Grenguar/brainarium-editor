@@ -1,6 +1,14 @@
 import path from "node:path";
 
-import { app, clipboard, dialog, ipcMain, nativeImage, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  nativeImage,
+  shell,
+} from "electron";
 import squirrelStartup from "electron-squirrel-startup";
 
 import { CloudSyncService, deviceIdFor } from "../core/cloud-sync-service";
@@ -20,6 +28,7 @@ import type {
 import { exportDocumentToPdf } from "./export/document-pdf-export";
 import { validatedExternalUrl } from "../shared/external-links";
 import { DesktopShell } from "./shell/desktop-shell";
+import { showOpenSheet } from "./shell/open-sheet";
 
 declare const MAIN_WINDOW_WEBPACK_ENTRY: string;
 declare const MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY: string;
@@ -137,8 +146,9 @@ const createWindow = (): void => {
   });
 };
 
-ipcMain.handle("vault:choose", async (): Promise<unknown> => {
-  const result = await dialog.showOpenDialog({
+ipcMain.handle("vault:choose", async (event): Promise<unknown> => {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  const result = await showOpenSheet(dialog, owner, {
     buttonLabel: "Open vault",
     // createDirectory adds New Folder on macOS, so a new vault starts here.
     properties: ["openDirectory", "createDirectory"],
@@ -293,11 +303,12 @@ ipcMain.handle("document:readLocalImage", (_event, request: unknown) =>
 
 ipcMain.handle(
   "document:importImage",
-  async (_event, sourceRelativePath: unknown): Promise<unknown> => {
+  async (event, sourceRelativePath: unknown): Promise<unknown> => {
     if (!vaults().active || typeof sourceRelativePath !== "string") {
       throw new Error("Open a Markdown note before moving an image.");
     }
-    const result = await dialog.showOpenDialog({
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    const result = await showOpenSheet(dialog, owner, {
       filters: [
         {
           extensions: ["avif", "gif", "jpeg", "jpg", "png", "webp"],
