@@ -47,6 +47,7 @@ All notable Brainarium changes are documented here, following the structure of [
 
 ### Fixed
 
+- Notes in the graph open when you click their title or land a click just beside their dot, not only on the dot itself, and the pointer shows what can be clicked.
 - `deploy/aws` keeps the tailnet HTTPS certificate on the shared volume, so a redeploy or a Fargate Spot restart reuses it instead of asking Let's Encrypt again. Before, a busy week of restarts hit the limit of five certificates per name and left the site without HTTPS until the limit reset.
 - The graph opens again for vaults where a note links to the same note more than once; it used to stop on a blank screen. Large vaults now label only their best-connected notes until you zoom in, instead of piling every label on top of each other.
 - On iPhone, Back in the top bar works from the first note you open: it returns to the previous note, or to the file list when there is none, instead of staying greyed out. Save above the keyboard keeps the keyboard up, so the tap lands on Save.
